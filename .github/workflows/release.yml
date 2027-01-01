@@ -1,0 +1,51 @@
+name: Draft Orla release
+on:
+  push:
+    tags: ['v*.*.*']
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Check tag
+        run: |
+          $version = (Get-Content VERSION -Raw).Trim()
+          if ($version -notmatch '^[0-9]+\.[0-9]+\.[0-9]+$' -or "v$version" -cne $env:GITHUB_REF_NAME) { throw 'Unexpected tag' }
+      - run: rustup update stable --no-self-update && rustup default stable
+      - run: cargo test --locked -p smooth-core -p smooth-motion -p smooth-shapes -p winrust-common
+      - run: cargo build --locked --profile fast -p smooth-shell
+      - name: Package
+        run: |
+          if (!(Test-Path "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe")) {
+            choco install innosetup --version=6.4.3 -y --no-progress
+            if ($LASTEXITCODE) { throw 'Inno Setup unavailable' }
+          }
+          ./distribution/package.ps1
+          $name = "Orla-$env:GITHUB_REF_NAME"
+          git archive --format=zip --prefix="$name/" -o "out/$name-source.zip" HEAD
+          if ($LASTEXITCODE) { throw 'Archive failed' }
+          Get-ChildItem out -File | Sort-Object Name | ForEach-Object {
+            (Get-FileHash $_.FullName -Algorithm SHA256).Hash.ToLowerInvariant() + '  ' + $_.Name
+          } | Set-Content out/SHA256SUMS.txt -Encoding ascii
+      - uses: actions/upload-artifact@v4
+        with:
+          name: distribution
+          path: out/
+          if-no-files-found: error
+  draft:
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: distribution
+          path: out
+      - env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "$GITHUB_REF_NAME" out/* --repo "$GITHUB_REPOSITORY" --verify-tag --draft --generate-notes --title "Orla $GITHUB_REF_NAME"

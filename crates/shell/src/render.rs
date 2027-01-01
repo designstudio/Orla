@@ -1177,3 +1177,6 @@ mod tests {
         assert!(bad.is_empty(), "{}\n{}", bad.len(), bad.join("\n"));
     }
 }
+
+#[cfg(test)]
+mod gallery;

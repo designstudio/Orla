@@ -1,0 +1,16 @@
+name: Feature request · Sugerir melhoria
+description: Share a use case · Descreva uma necessidade
+title: "[Idea] "
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: What are you trying to do? · O que você quer fazer?
+    validations:
+      required: true
+  - type: textarea
+    id: solution
+    attributes:
+      label: Proposed behavior · Como deveria funcionar?
+    validations:
+      required: true

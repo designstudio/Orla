@@ -1,0 +1,26 @@
+name: Bug report · Relatar problema
+description: Describe what went wrong · Conte o que aconteceu
+title: "[Bug] "
+body:
+  - type: markdown
+    attributes:
+      value: Remove private details from screenshots and logs. Remova dados pessoais dos prints e logs.
+  - type: input
+    id: environment
+    attributes:
+      label: Orla version, Windows build, monitors and DPI · Versões, monitores e escala
+      placeholder: Orla 1.0.0, Windows 11 24H2, 1080p 125%, --try
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce · Como reproduzir
+    validations:
+      required: true
+  - type: textarea
+    id: result
+    attributes:
+      label: Expected and actual behavior · Resultado esperado e observado
+    validations:
+      required: true

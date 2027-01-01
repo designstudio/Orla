@@ -4,9 +4,9 @@ Documentação técnica da derivação de [Smooth Desktop](https://github.com/la
 
 ## Começar e sair
 
-Abra **smooth-desktop.exe** sem argumentos. A ilha de aplicativos fica no centro e o relógio à direita. A barra do Windows fica oculta enquanto o app roda. Clique com o botão direito em uma área livre das ilhas e abra **Configurações → Barra**. Desative **Substituir a barra de tarefas** para exibir ambas. Escolha **Esquerda**, **Centro** ou **Direita** separadamente em **Aplicativos** e **Relógio e status**. Os controles aplicam as mudanças na hora e salvam a preferência. Abrir o executável outra vez também mostra as configurações. Para encerrar, use Sair ou execute smooth-desktop.exe --quit.
+Abra **Orla.exe** sem argumentos. A ilha de aplicativos fica no centro e o relógio à direita. A barra do Windows fica oculta enquanto o app roda. Clique com o botão direito em uma área livre das ilhas e abra **Configurações → Barra**. Desative **Substituir a barra de tarefas** para exibir ambas. Escolha **Esquerda**, **Centro** ou **Direita** separadamente em **Aplicativos** e **Relógio e status**. Os controles aplicam as mudanças na hora e salvam a preferência. Abrir o executável outra vez também mostra as configurações. Para encerrar, use Sair ou execute `Orla.exe --quit`.
 
-O perfil usa `%LOCALAPPDATA%\SmoothIslands\config.toml`. A variável opcional `SMOOTH_HOME` muda a pasta de dados e deve ser a mesma em todos os comandos da instância. Mantenha uma pasta distinta do Smooth original. A primeira execução grava os valores padrão. A opção de iniciar no login e a ativação permanente foram desabilitadas neste perfil.
+O perfil usa `%LOCALAPPDATA%\SmoothIslands\config.toml`. A variável opcional `SMOOTH_HOME` muda a pasta de dados e deve ser a mesma em todos os comandos da instância. Mantenha uma pasta distinta do Smooth original. A primeira execução grava os valores padrão. Use **Geral → Iniciar com o Windows** para iniciar ao entrar na conta.
 
 ## Comportamento
 
@@ -91,7 +91,7 @@ As medidas são unidades lógicas antes da escala do monitor. `gap` soma até 36
 
 O parâmetro **--try** mantém a barra original visível durante essa sessão e oculta o interruptor de substituição sem mudar a preferência salva. O parâmetro **--replace** solicita a substituição explicitamente. Sem parâmetros, vale a opção hide_windows. Perfis antigos sem a opção usam o novo padrão, preservando a ordem dos controles. Feche a instância antes de trocar os parâmetros.
 
-O observador separado confirma a inicialização e o app grava taskbar.txt antes de ocultar a barra. Se a confirmação falhar, o app inicia em modo de teste. Caso o observador reinicie o aplicativo após uma falha, ele usa --try. Em caso de problema, execute smooth-desktop.exe --quit e depois smooth-desktop.exe --restore com a mesma pasta de dados. Não exclua essa pasta com o app aberto.
+O observador separado confirma a inicialização e o app grava taskbar.txt antes de ocultar a barra. Se a confirmação falhar, o app inicia em modo de teste. Caso o observador reinicie o aplicativo após uma falha, ele usa --try. Em caso de problema, execute `Orla.exe --quit` e depois smooth-desktop.exe --restore com a mesma pasta de dados. Não exclua essa pasta com o app aberto.
 
 ## Compilar e conferir
 

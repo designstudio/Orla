@@ -57,7 +57,7 @@ impl Stage {
 
 /// What is remembered between two runs.
 pub fn memory_file() -> PathBuf {
-    crate::app::file("update.json")
+    crate::app::file("orla-update.json")
 }
 fn exe() -> PathBuf {
     std::env::current_exe().unwrap_or_default()
@@ -131,7 +131,7 @@ fn place(exe: &Path, bytes: &[u8], r: &Release) -> Result<(), String> {
     };
     // A folder that belongs to administrators, for example.
     write().map_err(|e| format!("{} {e}", tr("Smooth Desktop cannot change its own file:")))?;
-    if says(&new).as_deref() != Some(&format!("{} {}", smooth_core::APP, r.version)) {
+    if says(&new).as_deref() != Some(&format!("{} {}", "Orla", r.version)) {
         let _ = std::fs::remove_file(&new);
         return Err(tr("The new version does not start on this computer").into());
     }
@@ -175,7 +175,7 @@ fn make_room(exe: &Path) {
 }
 /// Does this copy of us start?
 pub fn works(exe: &Path) -> bool {
-    says(exe).is_some_and(|s| s.starts_with(smooth_core::APP))
+    says(exe).is_some_and(|s| s.starts_with("Orla"))
 }
 /// What a program answers to `--version`, if it does so within a moment.
 fn says(exe: &Path) -> Option<String> {

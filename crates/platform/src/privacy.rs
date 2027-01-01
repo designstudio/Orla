@@ -12,6 +12,7 @@ pub struct InUse {
     /// Program paths or app ids.
     pub microphone: Vec<String>,
     pub camera: Vec<String>,
+    pub location: Vec<String>,
 }
 const STORE: &str = r"Software\Microsoft\Windows\CurrentVersion\CapabilityAccessManager\ConsentStore";
 
@@ -71,9 +72,9 @@ pub fn watch(post: Post<InUse>) {
             if written && RegNotifyChangeKeyValue(k, true, REG_NOTIFY_CHANGE_NAME | REG_NOTIFY_CHANGE_LAST_SET, Some(e), true).is_err() {
                 return;
             }
-            let mut now = InUse { microphone: ears.as_mut().map(|e| e.recording()).unwrap_or_default(), camera: using("webcam") };
+            let mut now = InUse { microphone: ears.as_mut().map(|e| e.recording()).unwrap_or_default(), camera: using("webcam"), location: using("location") };
             // Windows' own parts are not worth an alert.
-            for v in [&mut now.microphone, &mut now.camera] {
+            for v in [&mut now.microphone, &mut now.camera, &mut now.location] {
                 v.retain(|p| !p.to_lowercase().contains("\\windows\\system32\\"));
             }
             if now != last {

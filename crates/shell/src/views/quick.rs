@@ -72,6 +72,21 @@ pub fn size(st: &State, ctx: Ctx, q: Quick) -> (f32, f32) {
 }
 
 pub fn draw(ui: &mut Ui, q: Quick) {
+    let look = &ui.st.cfg.look;
+    let neutral = look.quick_style == 1 || (look.quick_style == 0 && look.accent == "mono");
+    if neutral {
+        use smooth_core::color::{rgb, Color};
+        ui.c.accent = if ui.c.dark { Color::WHITE.alpha(0.32) } else { rgb(0x101014).alpha(0.23) };
+        ui.c.on_accent = ui.c.text;
+    } else if look.quick_style == 0 && ui.st.cfg.islands.enabled && ui.c.dark && q == Quick::Main {
+        use smooth_core::color::{rgb, Color};
+        ui.c.text = Color::WHITE;
+        ui.c.on_accent = Color::WHITE;
+        // Keep white glyphs legible even with a very pale wallpaper accent.
+        while ui.c.accent.contrast(Color::WHITE) < 3.0 {
+            ui.c.accent = ui.c.accent.mix(rgb(0x101014), 0.08);
+        }
+    }
     let a = ui.p.area().inset(PAD, PAD);
     match q {
         Quick::Main => main(ui, a),
@@ -246,7 +261,7 @@ fn main(ui: &mut Ui, mut a: Rect) {
         let left = b.minutes.map(|m| format!(" · {}", smooth_core::i18n::span(m as i64 * 60))).unwrap_or_default();
         ui.text(&(smooth_core::i18n::percent(b.percent) + &left), foot, 12.5, 400, c.dim);
     } else if let Some(m) = st.in_use.microphone.first() {
-        ui.p.icon(g::MIC, foot.cut_left(20.0), 14.0, c.warn);
+        ui.p.icon(g::MIC, foot.cut_left(20.0), 14.0, c.text);
         foot.cut_left(6.0);
         ui.text(&tr("{} is listening").replace("{}", &st.app_name(m)), foot, 12.5, 400, c.dim);
     }

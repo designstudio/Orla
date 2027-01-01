@@ -154,6 +154,8 @@ pub fn start(post: Post<Event>, dismissed: PathBuf) -> Sender<Cmd> {
         let (mut looked, mut late): (Vec<u32>, u32) = (vec![], 0);
         let mut seen: Option<HashSet<u32>> = None;
         let mut looks = Looks::default();
+        let mut checked = std::time::Instant::now();
+        let mut denied = false;
         loop {
             // The change event only works for packaged apps, so look every now and then. Every notification
             // there is costs several calls into another process, so ask first whether anything was written.
@@ -173,10 +175,18 @@ pub fn start(post: Post<Event>, dismissed: PathBuf) -> Sender<Cmd> {
                 Err(_) => break,
             }
             // Before the look: what is written during it counts for the next one.
-            if !looks.due(stamp()) {
+            // Some dismissals leave the database timestamps unchanged.
+            if !looks.due(stamp()) && checked.elapsed() < Duration::from_secs(6) {
                 continue;
             }
+            checked = std::time::Instant::now();
             if !allowed(l.GetAccessStatus()) {
+                if !denied {
+                    denied = true;
+                    last.clear();
+                    seen = None;
+                    post(Event::Denied);
+                }
                 looks.again();
                 continue;
             }
@@ -184,7 +194,20 @@ pub fn start(post: Post<Event>, dismissed: PathBuf) -> Sender<Cmd> {
                 looks.again();
                 continue;
             };
+            let Ok(size) = list.Size() else { looks.again(); continue };
             let ids: Vec<u32> = (&list).into_iter().filter_map(|n| n.Id().ok()).collect();
+            if ids.len() != size as usize { looks.again(); continue; }
+            // An empty snapshot is authoritative even during a partial database read.
+            // Do not need the SQLite fallback to confirm that there is nothing left.
+            if ids.is_empty() {
+                if denied || seen.is_none() || !last.is_empty() { post(Event::All(vec![], vec![])); }
+                denied = false;
+                last.clear();
+                looked.clear();
+                late = 0;
+                seen = Some(HashSet::new());
+                continue;
+            }
             if seen.is_some() && ids.len() == looked.len() && ids.iter().all(|i| looked.contains(i)) {
                 continue;
             }
@@ -212,7 +235,8 @@ pub fn start(post: Post<Event>, dismissed: PathBuf) -> Sender<Cmd> {
             // What was there before we started is not news.
             let new = seen.as_ref().map_or(vec![], |s| ids.difference(s).copied().collect());
             seen = Some(ids);
-            if now != last {
+            if denied || now != last || last.is_empty() {
+                denied = false;
                 last = now.clone();
                 post(Event::All(now, new));
             }

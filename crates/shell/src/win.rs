@@ -57,6 +57,7 @@ pub enum Ev {
     Power,
     Explorer,
     /// A drive with this letter was connected.
+    DevicesChanged,
     Drive(char),
     /// Explorer reported that appbar positions changed (`ABN_POSCHANGED`).
     Strip,
@@ -281,6 +282,10 @@ unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT
                 if let Some(d) = smooth_platform::shell::new_drive(w, l) {
                     push(Ev::Drive(d));
                 }
+                return LRESULT(1);
+            }
+            WM_DEVICECHANGE if w.0 == 7 => {
+                push(Ev::DevicesChanged);
                 return LRESULT(1);
             }
             WM_WTSSESSION_CHANGE => match w.0 as u32 {

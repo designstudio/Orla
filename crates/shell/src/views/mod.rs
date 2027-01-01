@@ -43,6 +43,7 @@ pub mod topic {
     pub const VIEW: u32 = 1 << 22;
     pub const POSITION: u32 = 1 << 23;
     pub const PLAYERS: u32 = 1 << 24;
+    pub const PLAYER_FRAME: u32 = 1 << 25;
     pub const ALL: u32 = u32::MAX;
 }
 
@@ -50,6 +51,9 @@ pub mod topic {
 pub fn title(st: &State, w: &What) -> String {
     use smooth_core::i18n::tr;
     match w {
+        What::Banner(..) => tr("Notifications").into(),
+        What::Notifications => tr("Notifications").into(),
+        What::Calendar => tr("Calendar").into(),
         What::Home => tr("Home").into(),
         What::Start => tr("Start").into(),
         What::Find => tr("Quick search").into(),
@@ -57,6 +61,7 @@ pub fn title(st: &State, w: &What) -> String {
         What::Clips => tr("Clipboard").into(),
         What::Shot => tr("Screenshot").into(),
         What::Quick(_) => tr("Quick settings").into(),
+        What::NowPlaying => tr("Music").into(),
         What::Weather => tr("Weather").into(),
         What::Windows(id) => st.app_name(id),
         What::Carried(w) => st.wins.iter().find(|x| x.hwnd == *w).map_or(String::new(), |x| x.title.clone()),
@@ -75,16 +80,19 @@ pub fn topics(w: &What) -> u32 {
     use topic::*;
     match w {
         What::Island(I::Pill) => PILL | MEDIA | TIMER | NOTES | ICONS | AGENDA | CLOCK | SOUND | LISTS,
-        What::Island(I::Status) => CLOCK | NET | SOUND | POWER | WEATHER | PRIVACY,
+        What::Island(I::Status) => PLAYER_FRAME | PILL | NOTES | CLOCK | NET | SOUND | POWER | WEATHER | PRIVACY | MEDIA | PLAYERS | TRAY | ICONS,
         What::Island(I::Tray) => TRAY | ICONS,
         What::Island(I::ShowDesktop) => 0,
-        What::Island(I::Apps) | What::Widget(I::Apps) => APPS | ICONS,
+        What::Island(I::Apps) | What::Widget(I::Apps) => APPS | ICONS | NOTES,
         What::Island(I::Memory | I::Cpu | I::Disk | I::Network) => STATS,
         What::Widget(I::Memory | I::Cpu | I::Disk | I::Network) => STATS | ICONS,
         What::Island(I::Github) | What::Widget(I::Github) => GITHUB,
         What::Island(I::ScreenTime) | What::Widget(I::ScreenTime) => SCREEN | ICONS | VIEW,
         What::Island(I::Wallpaper) | What::Widget(I::Wallpaper) => WALL | ICONS,
         What::Widget(_) => VIEW,
+        What::Banner(..) => NOTES | ICONS | CLOCK,
+        What::Notifications => NOTES | CLOCK | ICONS | VIEW,
+        What::Calendar => AGENDA | CLOCK | EDIT | VIEW | LISTS,
         What::Home => MEDIA | TIMER | NOTES | ICONS | AGENDA | CLOCK | LISTS | EDIT | VIEW,
         What::Start => SEARCH | ICONS | APPS | EDIT | VIEW,
         What::Find => SEARCH | ICONS | EDIT | VIEW,
@@ -93,9 +101,10 @@ pub fn topics(w: &What) -> u32 {
         What::Shot => PILL | LISTS | ICONS | VIEW,
         What::Switcher => VIEW | ICONS | EDIT,
         What::Quick(_) => SOUND | NET | POWER | TRAY | ICONS | VIEW | EDIT | TIMER,
+        What::NowPlaying => MEDIA | TIMER | ICONS | VIEW,
         What::Weather => WEATHER,
         What::Windows(_) => APPS | ICONS | PLAYERS | MEDIA,
-        What::Carried(_) => APPS | ICONS,
+        What::Carried(_) => APPS | ICONS | NOTES,
         What::Menu(_) => VIEW,
         What::Tip(_) => 0,
         What::Settings(_) | What::Welcome(_) => VIEW | EDIT | ICONS,
@@ -157,6 +166,10 @@ pub fn key(st: &State, w: &What) -> Key {
 pub fn size(st: &State, sh: &Shared, ctx: Ctx, w: &What) -> (f32, f32) {
     match w {
         What::Island(i) => bar::size(st, sh, ctx, *i),
+        What::Banner(..) => home::banner_size(ctx),
+        What::Notifications => home::notifications_size(st, ctx),
+        What::Calendar => home::calendar_size(st, ctx),
+        What::NowPlaying => (420.0_f32.min(ctx.w - 12.0), 136.0),
         What::Home => home::size(st, ctx),
         What::Start => start::size(st, ctx),
         What::Find => find::size(st, ctx),
@@ -194,9 +207,17 @@ pub fn shadow(w: &What, ctx: Ctx) -> (Cast, f32) {
     }
 }
 /// Corner radius of the glass.
+pub fn glass_radius(st: &State, monitor: isize, w: &What, r: Rect) -> f32 {
+    if st.cfg.islands.enabled && matches!(w, What::Island(_)) {
+        return (r.h.min(r.w) * 0.5).min(st.finish(monitor).corner(matches!(w, What::Island(smooth_core::config::Island::Status))));
+    }
+    radius(w, r)
+}
+
 pub fn radius(w: &What, r: Rect) -> f32 {
     let h = r.h;
     match w {
+        What::NowPlaying | What::Banner(..) | What::Calendar | What::Notifications | What::Switcher | What::Quick(_) => 24.0,
         What::Find => find::radius(r.w),
         What::Island(_) => (h / 2.0).min(24.0),
         What::Menu(_) => 18.0,
@@ -210,6 +231,10 @@ pub fn radius(w: &What, r: Rect) -> f32 {
 pub fn draw(ui: &mut Ui, w: &What) {
     match w {
         What::Island(i) => bar::draw(ui, *i),
+        What::Banner(id, at) => home::banner(ui, *id, *at),
+        What::Notifications => home::notifications(ui),
+        What::Calendar => home::calendar_panel(ui),
+        What::NowPlaying => home::media(ui, ui.p.area().inset(10.0, 10.0)),
         What::Home => home::draw(ui),
         What::Start => start::draw(ui),
         What::Find => find::draw(ui),
@@ -244,6 +269,8 @@ pub fn body_in_view(ui: &mut Ui, w: &What, top: f32, bottom: f32) {
 
 pub fn body(ui: &mut Ui, w: &What) {
     match w {
+        What::Calendar => home::calendar_body(ui),
+        What::Notifications => home::notifications_body(ui),
         What::Home => home::body(ui),
         What::Start => start::body(ui),
         What::Clips => clips::body(ui),

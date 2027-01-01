@@ -23,6 +23,9 @@ use std::time::{Duration, Instant};
 pub enum What {
     Island(Island),
     Home,
+    Calendar,
+    Notifications,
+    Banner(u32, i64),
     Start,
     /// The quick search in the upper part of the screen.
     Find,
@@ -36,6 +39,7 @@ pub enum What {
     Quick(Quick),
     Widget(Island),
     Weather,
+    NowPlaying,
     /// The windows of one app.
     Windows(String),
     /// One of them, taken from there by the pointer.
@@ -77,7 +81,9 @@ pub enum Menu {
 pub enum Page {
     General,
     Look,
+    Studio,
     Bar,
+    SystemIcons,
     Home,
     Search,
     Alerts,
@@ -87,7 +93,7 @@ pub enum Page {
     About,
 }
 impl Page {
-    pub const ALL: [Page; 10] = [Page::General, Page::Look, Page::Bar, Page::Home, Page::Search, Page::Alerts, Page::Keys, Page::Feeds, Page::Privacy, Page::About];
+    pub const ALL: [Page; 12] = [Page::General, Page::Look, Page::Studio, Page::Bar, Page::SystemIcons, Page::Home, Page::Search, Page::Alerts, Page::Keys, Page::Feeds, Page::Privacy, Page::About];
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -110,13 +116,19 @@ pub enum Field {
     Calendar,
     Name,
     Font,
+    Launcher,
+    Hex,
     Filter,
     /// The search in what was copied.
     Clips,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum DesignSetting { Opacity, Blur, AppsRadius, StatusRadius, Shadow, Gap, Rate, Left, Right }
+
 #[derive(Clone, Debug, PartialEq)]
 pub enum Slide {
+    Finish(DesignSetting, Option<String>),
     Volume,
     Brightness(isize),
     App(String),
@@ -142,6 +154,12 @@ pub type Change = Rc<dyn Fn(&mut Config)>;
 /// What happens when something is clicked.
 #[derive(Clone)]
 pub enum Act {
+    Studio(u8),
+    StyleFile(bool, Option<String>),
+    TaskView,
+    NativeStart,
+    NativeTray,
+    NativeCalendar,
     None,
     Open(What),
     Toggle(What),
@@ -193,6 +211,7 @@ pub enum Act {
     Edit(String),
     TodoDone(usize),
     TodoDelete(usize),
+    HideBanner(u32, i64),
     NoteOpen(u32),
     /// Show a thread of T3 Code.
     Agent(String),
@@ -231,6 +250,7 @@ pub enum Act {
     Reveal(String),
     Copy(String),
     Town(Town),
+    DetectTown,
     Set(Change),
     Autostart(bool),
     /// Be the shell of Windows from the next sign-in on, or not any more.
@@ -330,6 +350,8 @@ pub enum Pill {
 }
 
 pub struct State {
+    pub preview_only: bool,
+    pub display_names: std::collections::HashMap<isize, String>,
     pub cfg: Config,
     pub look: os::util::SystemLook,
     pub pal: Palette,
@@ -344,6 +366,7 @@ pub struct State {
     /// Window → app id.
     pub owner: HashMap<isize, String>,
     pub names: HashMap<String, String>,
+    pub desktop: (usize, usize),
     pub active: isize,
     pub attention: HashSet<isize>,
     pub tasks: Vec<Task>,
@@ -369,6 +392,7 @@ pub struct State {
     pub focus_set: bool,
     pub net: os::net::Net,
     pub battery: Option<os::power::Battery>,
+    pub input_language: String,
     pub screens: Vec<os::power::Screen>,
     pub mode: Option<os::power::Mode>,
     pub plans: Vec<os::power::Plan>,
@@ -380,17 +404,26 @@ pub struct State {
     pub top: Vec<os::stats::Process>,
 
     pub notes: Vec<os::notify::Note>,
+    pub badges: HashMap<String, u8>,
+    // Session-only identity, independent of the notification center's history.
+    pending_badges: HashSet<(u32, i64)>,
     pub notes_denied: bool,
     pub toast: Option<Toast>,
+    pub banners: Vec<Toast>,
+    pub player: crate::player::Motion,
     /// The threads of T3 Code, once they are known.
     pub agents: Option<Vec<Agent>>,
     pub code: Option<Code>,
     pub shot: Option<Shot>,
+    pub device_hint: Option<String>,
     pub brightness_hint: Option<f32>,
     pub volume_until: Option<Instant>,
     pub tray: Vec<os::tray::Icon>,
 
     pub weather: Option<Weather>,
+    pub studio: u8,
+    pub detecting_town: bool,
+    pub weather_failed: bool,
     pub towns: Vec<Town>,
     pub events: Vec<Event>,
     pub own: Vec<OwnEvent>,
@@ -421,6 +454,7 @@ pub struct State {
     pub wifi_ask: Option<String>,
     pub switch: Vec<isize>,
     pub monitor: isize,
+    pub quick_monitor: Option<isize>,
     /// The main one of the screens with a bar.
     pub main: isize,
     pub autostart: bool,
@@ -454,6 +488,9 @@ impl Permanent {
 }
 
 impl State {
+    pub fn finish(&self, monitor: isize) -> smooth_core::config::Finish {
+        self.cfg.islands.finish_for(self.display_names.get(&monitor))
+    }
     /// The settings as they count: without Explorer there is nobody else for its work.
     pub fn general(&self) -> smooth_core::config::General {
         let g = self.cfg.general.clone();
@@ -467,6 +504,8 @@ impl State {
         let accent = smooth_core::color::rgb(0x7aa2f7);
         let now = os::util::local_now();
         State {
+            preview_only: false,
+            display_names: Default::default(),
             pal: Palette::new(true, accent, cfg.look.tint),
             cfg,
             look,
@@ -477,6 +516,7 @@ impl State {
             wins: vec![],
             owner: Default::default(),
             names: Default::default(),
+            desktop: (1, 1),
             active: 0,
             attention: Default::default(),
             agents: None,
@@ -498,6 +538,7 @@ impl State {
             focus_set: false,
             net: Default::default(),
             battery: None,
+            input_language: String::new(),
             screens: vec![],
             mode: None,
             plans: vec![],
@@ -507,14 +548,22 @@ impl State {
             traffic: Default::default(),
             top: vec![],
             notes: vec![],
+            badges: HashMap::new(),
+            pending_badges: HashSet::new(),
             notes_denied: false,
             toast: None,
+            banners: Vec::new(),
+            player: Default::default(),
             code: None,
             shot: None,
+            device_hint: None,
             brightness_hint: None,
             volume_until: None,
             tray: vec![],
             weather: None,
+            studio: 0,
+            detecting_town: false,
+            weather_failed: false,
             towns: vec![],
             events: vec![],
             own: vec![],
@@ -541,6 +590,7 @@ impl State {
             wifi_ask: None,
             switch: vec![],
             monitor: 0,
+            quick_monitor: None,
             main: 0,
             autostart: false,
             permanent: Permanent::default(),
@@ -583,6 +633,36 @@ impl State {
             }
         }
     }
+    /// Only new arrivals are candidates. A refresh cannot resurrect a seen badge.
+    pub fn update_badges(&mut self, new: &[u32]) {
+        self.badges.clear();
+        let mut pending = HashSet::new();
+        let active = self.owner.get(&self.active);
+        if self.cfg.islands.enabled {
+            for note in &self.notes {
+                let key = (note.id, note.at);
+                if !self.pending_badges.contains(&key) && !new.contains(&note.id) { continue; }
+                let id = self.sender(note);
+                if id.is_empty() || active == Some(&id) || !pending.insert(key) { continue; }
+                let count = self.badges.entry(id).or_default();
+                *count = count.saturating_add(1);
+            }
+        }
+        self.pending_badges = pending;
+    }
+
+    pub fn refresh_badges(&mut self) {
+        self.update_badges(&[]);
+    }
+
+    pub fn acknowledge_active(&mut self) -> bool {
+        if !self.owner.get(&self.active).is_some_and(|id| self.badges.contains_key(id)) {
+            return false;
+        }
+        self.refresh_badges();
+        true
+    }
+
     /// The app behind a notification. Some programs send theirs under a name of their own.
     pub fn sender(&self, n: &os::notify::Note) -> String {
         let (id, name) = (&n.aumid, &n.app);
@@ -628,6 +708,26 @@ impl State {
         } else {
             own
         }
+    }
+    pub fn push_banner(&mut self, t: Toast) {
+        self.banners.retain(|old| old.note.id != t.note.id || (t.note.id == 0 && old.note.at != t.note.at));
+        self.banners.insert(0, t);
+        self.banners.truncate(3);
+    }
+
+    /// Temporary content takes the player's slot, even when playback is hidden.
+    pub fn status_event(&self) -> Pill {
+        if self.cfg.islands.dynamic {
+            let now = Instant::now();
+            let priority = self.cfg.islands.island_priority;
+            if priority == 2 && self.track.as_ref().is_some_and(|t| t.playing) { return Pill::Idle; }
+            let feedback = self.volume_until.is_some_and(|t| t > now);
+            if feedback && priority != 1 { return Pill::Volume; }
+            if self.cfg.alerts.in_pill && !self.cfg.alerts.do_not_disturb
+                && self.toast.as_ref().is_some_and(|t| t.until > now) { return Pill::Toast; }
+            if feedback { return Pill::Volume; }
+        }
+        Pill::Idle
     }
     pub fn pill(&self) -> Pill {
         let now = Instant::now();

@@ -578,6 +578,22 @@ pub fn screenshot_in_progress() -> bool {
     }
 }
 
+// Some games move their resize frame outside the monitor instead of removing it.
+// Require the actual client area to match, not just an oversized outer frame.
+fn game_client_covers(class: &str, client: RECT, monitor: RECT) -> bool {
+    matches!(class, "UnrealWindow" | "UnityWndClass" | "SDL_app" | "SDL3_app") && client == monitor
+}
+
+fn client_screen_rect(w: HWND) -> Option<RECT> {
+    unsafe {
+        let mut r = RECT::default();
+        GetClientRect(w, &mut r).ok()?;
+        let mut p = POINT::default();
+        ClientToScreen(w, &mut p).ok().ok()?;
+        Some(RECT { left: p.x, top: p.y, right: p.x + r.right, bottom: p.y + r.bottom })
+    }
+}
+
 /// The monitor a window covers completely, taskbar area included.
 pub fn fullscreen(h: isize) -> Option<isize> {
     if is_screenshot_tool(h) {
@@ -585,7 +601,7 @@ pub fn fullscreen(h: isize) -> Option<isize> {
     }
     unsafe {
         let w = hwnd(h);
-        if h == 0 || !IsWindowVisible(w).as_bool() || cloaked(w) {
+        if h == 0 || !IsWindowVisible(w).as_bool() || IsIconic(w).as_bool() || cloaked(w) {
             return None;
         }
         let mut pid = 0;
@@ -605,7 +621,10 @@ pub fn fullscreen(h: isize) -> Option<isize> {
             return None;
         }
         let style = WINDOW_STYLE(GetWindowLongW(w, GWL_STYLE) as u32);
-        is_fullscreen_window(&class(w), style, IsZoomed(w).as_bool(), r, i.rcMonitor).then_some(m.0 as isize)
+        let cls = class(w);
+        let full = is_fullscreen_window(&cls, style, IsZoomed(w).as_bool(), r, i.rcMonitor)
+            || (style.contains(WS_THICKFRAME) && client_screen_rect(w).is_some_and(|c| game_client_covers(&cls, c, i.rcMonitor)));
+        full.then_some(m.0 as isize)
     }
 }
 /// Does what is visible of a window reach into this part of a monitor (`left, top, right, bottom`)?
@@ -886,6 +905,18 @@ mod tests {
         for p in all {
             assert!(listed_game(&p.to_lowercase()), "{p}");
         }
+    }
+    #[test]
+    fn framed_game_needs_a_full_monitor_client() {
+        let screen = RECT { left: 0, top: 0, right: 1920, bottom: 1080 };
+        let frame = RECT { left: -8, top: -31, right: 1928, bottom: 1088 };
+        assert!(!is_fullscreen_window("UnrealWindow", WINDOW_STYLE(0x14cf0000), false, frame, screen));
+        assert!(game_client_covers("UnrealWindow", screen, screen));
+        assert!(!game_client_covers("UnrealWindow", RECT { bottom: 1017, ..screen }, screen));
+        assert!(!game_client_covers("MozillaWindowClass", screen, screen));
+        let other = RECT { left: -1920, right: 0, ..screen };
+        assert!(game_client_covers("UnityWndClass", other, other));
+        assert!(!game_client_covers("UnityWndClass", screen, other));
     }
     #[test]
     fn borderless_maximised_windows_are_not_full_screen() {

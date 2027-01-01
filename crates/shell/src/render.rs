@@ -89,6 +89,104 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
     let page = |s: &str| Page::ALL.into_iter().find(|p| format!("{p:?}").to_lowercase() == s);
     let island = |s: &str| Island::ALL.iter().copied().find(|i| format!("{i:?}").to_lowercase() == s);
     Some(vec![match name {
+        "islands-weather" | "islands-wave" | "islands-climate" => {
+            st.cfg.desktop_profile(false);
+            st.cfg.islands.dynamic = true;
+            if name == "islands-climate" { What::Settings(Page::Feeds) } else {
+                if name == "islands-weather" { st.track = None; st.players.clear(); }
+                What::Island(Island::Status)
+            }
+        }
+        "islands" | "islands-idle" => {
+            st.cfg = Config::desktop_defaults();
+            st.cfg.desktop_profile(true);
+            st.pal = Palette::new(st.pal.dark, st.accent, st.cfg.look.tint);
+            st.now = Date::new(2026, 12, 30).at(12 * 60 + 59);
+            st.notes[0].aumid = st.tasks[3].id.clone();
+            st.notes[1].aumid = st.tasks[3].id.clone();
+            st.update_badges(&[1, 2]);
+            if name == "islands-idle" { st.track = None; st.cover = None; }
+            return Some(vec![]);
+        }
+        "islands-alerts" | "islands-banner" => {
+            st.cfg = Config::desktop_defaults();
+            st.cfg.desktop_profile(false);
+            if name == "islands-alerts" { What::Settings(Page::Alerts) } else {
+                let note = st.notes[0].clone();
+                let w = What::Banner(note.id, note.at);
+                st.push_banner(Toast { note, until: Instant::now()+Duration::from_secs(6), to: To::Sender });
+                w
+            }
+        }
+        "islands-center" | "islands-center-empty" => {
+            st.cfg = Config::desktop_defaults();
+            st.cfg.desktop_profile(false);
+            st.month = true;
+            if name.ends_with("empty") { st.notes.clear(); }
+            return Some(vec![What::Notifications, What::Calendar]);
+        }
+        "islands-calendar" => {
+            st.cfg = Config::desktop_defaults();
+            st.month = true;
+            What::Calendar
+        }
+        "islands-toast" | "islands-level" | "islands-controls" | "islands-swap" => {
+            st.cfg = Config::desktop_defaults();
+            st.cfg.desktop_profile(false);
+            st.in_use.microphone.push("Meeting".into());
+            st.in_use.camera.push("Meeting".into());
+            let until = Instant::now() + Duration::from_secs(60);
+            if name == "islands-toast" {
+                st.cfg.alerts.in_pill = true;
+                st.toast = Some(Toast { note: st.notes[0].clone(), until, to: To::Sender });
+            } else if name == "islands-controls" {
+                st.player.expanded = Some(1);
+            } else if name == "islands-swap" {
+                st.player.offset = -2.0;
+            } else { st.volume_until = Some(until); }
+            What::Island(Island::Status)
+        }
+        "islands-tray-open" | "islands-tray-closed" | "islands-quick" => {
+            st.cfg = Config::desktop_defaults();
+            st.cfg.desktop_profile(false);
+            st.cfg.islands.set_visible(smooth_core::config::Control::Network, false);
+            st.in_use.microphone.push("Meeting".into());
+            st.in_use.camera.push("Meeting".into());
+            st.battery = None;
+            if name == "islands-tray-open" { st.quick_monitor = Some(1); }
+            if name == "islands-quick" { What::Quick(Quick::Main) } else { What::Island(Island::Status) }
+        }
+        "islands-icons" | "islands-icon-settings" => {
+            st.cfg = Config::desktop_defaults();
+            st.cfg.desktop_profile(false);
+            let i = &mut st.cfg.islands;
+            i.battery = true;
+            i.bell = smooth_core::config::Bell::Always;
+            i.desktop_width = 16;
+            i.input_language = true;
+            i.location = true;
+            st.input_language = "PT".into();
+            st.in_use.location.push("Maps".into());
+            if name == "islands-icons" { What::Island(Island::Status) } else { What::Settings(Page::SystemIcons) }
+        }
+        "studio" | "studio-colours" | "studio-apps" | "studio-position" | "studio-profiles" => {
+            st.cfg = Config::desktop_defaults();
+            st.cfg.desktop_profile(false);
+            st.display_names.insert(1, "Monitor 1".into());
+            st.studio = match name { "studio-colours" => 1, "studio-apps" => 2, "studio-position" => 3, "studio-profiles" => 4, _ => 0 };
+            st.cfg.islands.finish = smooth_core::config::Finish::preset(1);
+            What::Settings(Page::Studio)
+        }
+        "orla" => {
+            st.cfg = Config::desktop_defaults();
+            st.cfg.desktop_profile(false);
+            What::Settings(Page::About)
+        }
+        "islands-general" | "islands-settings" => {
+            st.cfg = Config::desktop_defaults();
+            st.cfg.desktop_profile(false);
+            What::Settings(if name == "islands-general" { Page::General } else { Page::Bar })
+        }
         "bar" => return Some(vec![]),
         "home" => What::Home,
         "home-exact" => {
@@ -155,6 +253,18 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
             What::Windows(id.into())
         }
         "carried" => What::Carried(61),
+        "islands-look" => {
+            st.cfg = Config::desktop_defaults();
+            st.cfg.desktop_profile(false);
+            What::Settings(Page::Look)
+        }
+        "islands-player" => What::NowPlaying,
+        "quick-mono" => {
+            st.cfg = Config::desktop_defaults();
+            st.cfg.look.accent = "mono".into();
+            st.pal = Palette::new(st.pal.dark, smooth_core::color::rgb(0xe6e6e6), st.cfg.look.tint);
+            What::Quick(Quick::Main)
+        }
         "quick" => What::Quick(Quick::Main),
         "quick-display" => { st.screens.clear(); What::Quick(Quick::Main) },
         "tray-quick" | "tray-pins" | "tray-bar" => {
@@ -394,7 +504,7 @@ fn agent(title: &str, phase: Phase) -> Agent {
 }
 
 fn glass(p: &mut Painter, st: &State, r: Rect, radius: f32) {
-    for i in (1..=14).rev() {
+    for i in (1..=if st.cfg.islands.enabled && !st.cfg.islands.finish.shadows { 0 } else { 14 }).rev() {
         let g = i as f32 * 1.6;
         p.fill(rect(r.x - g, r.y - g + 2.0, r.w + 2.0 * g, r.h + 2.0 * g), radius + g, Color::BLACK.alpha(if st.pal.dark { 0.011 } else { 0.005 }));
     }
@@ -418,7 +528,8 @@ pub fn view(p: &mut Painter, st: &State, ctx: Ctx, w: &What, r: Rect) -> Out {
         if let Some((r, c)) = out.wave {
             for i in 0..5 {
                 let h = r.h * [0.45, 0.8, 1.0, 0.6, 0.3][i];
-                p.fill(rect(r.x + i as f32 * 5.6, r.cy() - h / 2.0, 3.4, h), 1.7, c);
+                let step = r.w / 5.0;
+                p.fill(rect(r.x + (i as f32 + 0.19) * step, r.cy() - h / 2.0, step * 0.62, h), step * 0.31, c);
             }
         }
         if let Some((r, t, s)) = &out.marquee {
@@ -451,7 +562,19 @@ pub fn view(p: &mut Painter, st: &State, ctx: Ctx, w: &What, r: Rect) -> Out {
 fn paint(gfx: &Rc<Gfx>, st: &State, list: &[What], scale: f32) -> Result<(u32, u32, Vec<u8>)> {
     let sh = &gfx.shared;
     let mut ctx = Ctx { apps: 10, monitor: 1, w: 1920.0, h: 1080.0 };
+    let stack = if list == [What::Notifications, What::Calendar] {
+        let (cal, notes) = layout::center_stack(st, ctx, rect(1700.0, 1000.0, 40.0, 40.0));
+        notes.map(|n| (n, cal))
+    } else { None };
     let (w, h) = match list.first() {
+        _ if stack.is_some() => {
+            let (n, cal) = stack.unwrap();
+            (n.w + 80.0, cal.bottom() - n.y + 80.0)
+        }
+        None if st.cfg.islands.enabled => {
+            ctx.w = 1215.0;
+            (ctx.w, 69.0)
+        }
         None => (1920.0, 130.0),
         Some(x) => {
             let s = views::size(st, sh, ctx, x);
@@ -462,7 +585,17 @@ fn paint(gfx: &Rc<Gfx>, st: &State, list: &[What], scale: f32) -> Result<(u32, u
     let px = gfx.offscreen(pw, ph, scale, |p| {
         match &st.wallpaper {
             Some(b) => p.image(b, p.area(), 0.0, 1.0),
+            None if st.cfg.islands.enabled => p.fill_gradient(p.area(), 0.0,
+                &[(0.0, rgb(0x799e99)), (0.26, rgb(0x397c89)), (0.48, rgb(0x94a283)), (0.72, rgb(0x467985)), (1.0, rgb(0x4c94a0))], true),
             None => p.fill_gradient(p.area(), 0.0, &[(0.0, rgb(0x3a4a7a)), (1.0, rgb(0xb0688c))], true),
+        }
+        if let Some((n, cal)) = stack {
+            for (what, at) in list.iter().zip([n, cal]) {
+                let r = at.offset(40.0-n.x, 40.0-n.y);
+                glass(p, st, r, views::radius(what, r));
+                view(p, st, ctx, what, r);
+            }
+            return;
         }
         match list.first() {
             None => {
@@ -470,7 +603,7 @@ fn paint(gfx: &Rc<Gfx>, st: &State, list: &[What], scale: f32) -> Result<(u32, u
                 for (i, r) in all {
                     let r = r.offset(0.0, h - ctx.h);
                     let what = What::Island(i);
-                    glass(p, st, r, views::radius(&what, r));
+                    glass(p, st, r, views::glass_radius(st, ctx.monitor, &what, r));
                     view(p, st, ctx, &what, r);
                 }
             }
@@ -656,7 +789,7 @@ fn demo(dark: bool, wall: Option<&str>, accent: Option<Color>) -> State {
         sky: Sky::Partly,
         day: true,
         hours: (0..24).map(|i| (((16 + i) % 24) as u8, 17.0 - i as f32 * 0.4, if i % 5 == 3 { Sky::Rain } else { Sky::Partly }, i as f32 * 7.0 % 60.0)).collect(),
-        days: (0..7).map(|i| (day.add(i), 6.0 + i as f32, 15.0 + (i % 3) as f32 * 2.0, [Sky::Partly, Sky::Rain, Sky::Clear][i as usize % 3])).collect(),
+        days: (0..7).map(|i| (day.add(i), 6.0 + i as f32, 18.0 + (i % 3) as f32 * 2.0, [Sky::Partly, Sky::Rain, Sky::Clear][i as usize % 3])).collect(),
     });
     st.github = (0..200).map(|i| (day.add(i - 199), [0, 2, 1, 3, 4, 0, 1][(i * i) as usize % 7], (i * i) as u32 % 7 * 2)).map(|(d, l, n)| (d, l, if l == 0 { 0 } else { n.max(1) })).collect();
     for d in 0..7 {
@@ -673,6 +806,312 @@ fn demo(dark: bool, wall: Option<&str>, accent: Option<Color>) -> State {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn badges_follow_arrivals_removals_and_focus_without_deleting_history() {
+        let mut st = demo(true, None, None);
+        st.cfg.desktop_profile(false);
+        st.owner.insert(111, "MSEdge".into());
+        st.active = 0;
+        st.refresh_badges();
+        assert!(st.badges.is_empty());
+        st.update_badges(&[1, 2]);
+        assert_eq!(st.badges.len(), 2);
+        st.active = 111;
+        assert!(st.acknowledge_active());
+        assert_eq!(st.notes.len(), 2);
+        assert!(!st.badges.contains_key("MSEdge"));
+        st.active = 0;
+        st.refresh_badges();
+        assert_eq!(st.badges.len(), 1);
+        st.notes.pop();
+        st.refresh_badges();
+        assert!(st.badges.is_empty());
+        st.notes[0].at += 1;
+        st.update_badges(&[1]);
+        assert_eq!(st.badges["MSEdge"], 1);
+        st.notes.clear();
+        st.refresh_badges();
+        assert!(st.badges.is_empty());
+    }
+
+    #[test]
+    fn floating_banners_stack_without_changing_history_or_the_player() {
+        let mut st = demo(true, None, None);
+        st.cfg = Config::desktop_defaults();
+        st.cfg.desktop_profile(false);
+        let history = st.notes.len();
+        let now = Instant::now();
+        for id in [1, 2, 3, 4, 4] {
+            let mut note = st.notes[0].clone();
+            note.id = id;
+            st.push_banner(Toast { note, until: now + Duration::from_secs(id as u64), to: To::Sender });
+        }
+        assert_eq!(st.banners.iter().map(|b| b.note.id).collect::<Vec<_>>(), [4,3,2]);
+        assert_eq!(st.status_event(), Pill::Idle);
+        for edge in [smooth_core::config::Edge::Top, smooth_core::config::Edge::Bottom] {
+            st.cfg.bar.edge = edge;
+            let ctx = Ctx { apps: 3, monitor: 1, w: 1280.0, h: 720.0 };
+            let status = rect(900.0, 660.0, 360.0, 48.0);
+            let bounds = [0,1,2].map(|i| layout::banner_rect(&st, ctx, Some(status), i).unwrap());
+            assert!(bounds.iter().all(|r| r.right() == status.right() && r.y >= 0.0 && r.bottom() <= ctx.h));
+            assert!(bounds.windows(2).all(|r| (r[0].y - r[1].y).abs() >= r[0].h + layout::GAP));
+            assert!(layout::banner_rect(&st, Ctx { h: 300.0, ..ctx }, Some(status), 2).is_none());
+        }
+        st.banners.retain(|b| b.until > now + Duration::from_secs(3));
+        assert_eq!(st.banners.len(), 1);
+        assert_eq!(st.notes.len(), history);
+    }
+
+    #[test]
+    fn system_icons_use_only_visible_slots_and_pending_badges() {
+        use smooth_core::config::Bell;
+        let sh = Gfx::fonts().unwrap();
+        let mut st = demo(true, None, None);
+        st.cfg = Config::desktop_defaults();
+        st.cfg.desktop_profile(false);
+        st.badges.clear();
+        let ctx = Ctx { apps: 0, monitor: 1, w: 1920.0, h: 1080.0 };
+        let width = |s: &State| views::bar::size(s, &sh, ctx, Island::Status).0;
+        let base = width(&st);
+        st.cfg.islands.bell = Bell::Pending;
+        assert_eq!(width(&st), base);
+        st.badges.insert("Mail".into(), 1);
+        assert_eq!(width(&st), base + 30.0);
+        st.badges.clear();
+        assert_eq!(width(&st), base);
+        st.cfg.islands.bell = Bell::Always;
+        st.cfg.islands.battery = true;
+        st.cfg.islands.desktop_width = 24;
+        assert_eq!(width(&st), base + 84.0);
+        st.battery = None;
+        st.in_use.microphone.push("Test".into());
+        st.in_use.camera.push("Test".into());
+        st.cfg.islands.microphone = false;
+        assert_eq!(width(&st), base + 54.0 + 24.0);
+        st.cfg.islands.camera = false;
+        st.cfg.islands.location = true;
+        st.in_use.location.push("Test".into());
+        assert_eq!(width(&st), base + 54.0 + 24.0);
+    }
+
+    #[test]
+    fn temporary_content_restores_the_hidden_player_and_keeps_privacy_visible() {
+        let sh = Gfx::fonts().unwrap();
+        let mut st = demo(true, None, None);
+        st.cfg = Config::desktop_defaults();
+        st.cfg.desktop_profile(false);
+        st.cfg.islands.auto_hide_media = true;
+        st.cfg.islands.idle_weather = false;
+        st.track = None;
+        let mut ctx = Ctx { apps: 0, monitor: 1, w: 1920.0, h: 1080.0 };
+        let mut width = |s: &State| layout::islands(s, &sh, &mut ctx, None)[1].1.w;
+        let base = width(&st);
+        st.in_use.microphone.push("Meeting".into());
+        st.in_use.camera.push("Meeting".into());
+        assert_eq!(width(&st), base + 48.0);
+        let until = Instant::now() + Duration::from_secs(60);
+        let status = What::Island(Island::Status);
+        st.cfg.alerts.in_pill = true;
+        let idle = crate::views::key(&st, &status);
+        st.toast = Some(Toast { note: st.notes[0].clone(), until, to: To::Sender });
+        assert_eq!(st.status_event(), Pill::Toast);
+        assert_eq!(crate::views::change(&idle, &crate::views::key(&st, &status)), crate::views::Change::InPlace);
+        let banner = width(&st);
+        st.volume_until = Some(until);
+        assert_eq!(st.status_event(), Pill::Volume);
+        assert!(width(&st) == banner && width(&st) > base + 48.0);
+        st.volume_until = Some(Instant::now());
+        assert_eq!(width(&st), banner);
+        st.cfg.alerts.do_not_disturb = true;
+        assert_eq!(width(&st), base + 48.0);
+        st.cfg.islands.privacy = false;
+        st.cfg.alerts.do_not_disturb = false;
+        st.toast.as_mut().unwrap().until = Instant::now();
+        assert_eq!(width(&st), base);
+    }
+
+    #[test]
+    fn player_hover_preserves_app_slots_and_the_status_right_edge() {
+        let sh = Gfx::fonts().unwrap();
+        let mut st = demo(true, None, None);
+        st.cfg = Config::desktop_defaults();
+        st.cfg.desktop_profile(false);
+        let mut extended = false;
+        let mut constrained = false;
+        for w in [720.0, 1024.0, 1215.0, 1366.0, 1920.0, 2560.0] {
+            let mut ctx = Ctx { apps: 0, monitor: 1, w, h: 800.0 };
+            for n in [3, 9, 40] {
+                st.tasks.resize(n, Default::default());
+                st.player.expanded = None;
+                let rest = layout::islands(&st, &sh, &mut ctx, None);
+                let slots = ctx.apps;
+                st.player.expanded = Some(1);
+                let open = layout::islands(&st, &sh, &mut ctx, None);
+                assert_eq!(slots, ctx.apps);
+                assert_eq!(open[0], rest[0]);
+                assert_eq!(open[1].1.right(), rest[1].1.right());
+                assert!(open[0].1.right() <= open[1].1.x);
+                let added = rest[1].1.x - open[1].1.x;
+                assert!(added == 0.0 || added == views::bar::TRANSPORT);
+                extended |= added > 0.0;
+                constrained |= added == 0.0;
+            }
+        }
+        assert!(extended && constrained);
+    }
+
+    #[test]
+    fn transport_extends_only_the_hovered_monitor_and_survives_pause_and_alerts() {
+        let sh = Gfx::fonts().unwrap();
+        let mut st = demo(true, None, None);
+        st.cfg = Config::desktop_defaults();
+        st.cfg.desktop_profile(false);
+        st.cfg.islands.auto_hide_media = true;
+        for w in [720.0, 1215.0, 1920.0] {
+            let size = |s: &State, monitor| views::bar::size(s, &sh, Ctx { apps: 0, monitor, w, h: 800.0 }, Island::Status);
+            st.track.as_mut().unwrap().playing = true;
+            st.player.expanded = None;
+            let rest = size(&st, 1);
+            st.player.expanded = Some(1);
+            assert_eq!(size(&st, 2), rest);
+            let open = size(&st, 1);
+            assert_eq!(open, (rest.0 + 96.0, rest.1));
+            st.track.as_mut().unwrap().playing = false;
+            assert_eq!(size(&st, 1), open);
+            st.cfg.alerts.in_pill = true;
+            st.toast = Some(Toast { note: st.notes[0].clone(), until: Instant::now()+Duration::from_secs(10), to: To::Sender });
+            assert_eq!(size(&st, 1), open);
+            assert_eq!(size(&st, 2), rest);
+            st.toast = None;
+        }
+    }
+
+    #[test]
+    fn island_priority_resolves_simultaneous_feedback() {
+        let mut st = demo(true, None, None);
+        st.cfg.islands.dynamic = true;
+        st.cfg.alerts.in_pill = true;
+        st.track.as_mut().unwrap().playing = true;
+        let until = Instant::now() + Duration::from_secs(60);
+        st.toast = Some(Toast { note: st.notes[0].clone(), until, to: To::Sender });
+        st.volume_until = Some(until);
+        assert_eq!(st.status_event(), Pill::Volume);
+        st.cfg.islands.island_priority = 1;
+        assert_eq!(st.status_event(), Pill::Toast);
+        st.cfg.islands.island_priority = 2;
+        assert_eq!(st.status_event(), Pill::Idle);
+        st.track.as_mut().unwrap().playing = false;
+        assert_eq!(st.status_event(), Pill::Volume);
+    }
+
+    #[test]
+    fn idle_weather_keeps_the_music_slot_and_yields_to_alerts() {
+        let sh = Gfx::fonts().unwrap();
+        let mut st = demo(true, None, None);
+        st.cfg.desktop_profile(false);
+        st.cfg.islands.auto_hide_media = true;
+        st.cfg.islands.dynamic = true;
+        st.cfg.alerts.in_pill = true;
+        st.players.clear();
+        for w in [500.0, 950.0, 1920.0] {
+            let size = |s: &State| views::bar::size(s, &sh, Ctx { apps: 0, monitor: 1, w, h: 800.0 }, Island::Status);
+            st.track.as_mut().unwrap().playing = true;
+            let music = size(&st);
+            st.track.as_mut().unwrap().playing = false;
+            assert_eq!(size(&st), music);
+            let forecast = crate::player::weather_caption(&st);
+            assert_eq!(crate::player::caption(&st), Some(forecast.clone()));
+            st.toast = Some(Toast { note: st.notes[0].clone(), until: Instant::now()+Duration::from_secs(10), to: To::Sender });
+            assert_eq!(size(&st), music);
+            assert_ne!(crate::player::caption(&st), Some(forecast.clone()));
+            st.toast = None;
+            assert_eq!(crate::player::caption(&st), Some(forecast));
+        }
+    }
+
+    #[test]
+    fn idle_player_releases_space_without_changing_the_saved_order() {
+        use smooth_core::config::Control::*;
+        let sh = Gfx::fonts().unwrap();
+        let mut st = demo(true, None, None);
+        st.cfg.desktop_profile(false);
+        let mut ctx = Ctx { apps: 0, monitor: 1, w: 1920.0, h: 1080.0 };
+        let mut row = |s: &State| layout::islands(s, &sh, &mut ctx, None);
+        let playing = row(&st);
+        st.cfg.islands.idle_weather = false;
+        st.cfg.islands.auto_hide_media = true;
+        let order = st.cfg.islands.controls.clone();
+        assert_eq!(row(&st), playing);
+        st.track.as_mut().unwrap().playing = false;
+        let paused = row(&st);
+        // Only a leading player replaces the usual 16-unit inset.
+        assert_eq!(playing[1].1.w - paused[1].1.w, 4.0 + 168.0 + 8.0 - 16.0);
+        st.cfg.islands.swap_visible(Media, Tray);
+        st.track.as_mut().unwrap().playing = true;
+        assert_eq!(row(&st)[1].1.w, playing[1].1.w + 16.0 - 4.0);
+        st.track.as_mut().unwrap().playing = false;
+        st.cfg.islands.swap_visible(Media, Tray);
+        assert_eq!(paused[1].1.right(), playing[1].1.right());
+        st.players.push(os::media::Player { key: 9, app: "other".into(), playing: true, can_play_pause: true, can_prev: false, can_next: false });
+        assert_eq!(row(&st), playing);
+        st.players.clear();
+        st.track.as_mut().unwrap().playing = true;
+        assert_eq!(row(&st), playing);
+        st.track = None;
+        assert_eq!(row(&st), paused);
+        assert_eq!(st.cfg.islands.controls, order);
+        st.cfg.islands.auto_hide_media = false;
+        assert_eq!(row(&st), playing);
+        st.cfg.islands.auto_hide_media = true;
+        st.cfg.islands.controls = vec![Media];
+        assert_eq!(row(&st).len(), 1);
+    }
+
+    #[test]
+    fn only_overflowing_music_titles_scroll_in_the_status_capsule() {
+        let _queue = unsafe {
+            let _ = RoInitialize(RO_INIT_SINGLETHREADED);
+            CreateDispatcherQueueController(DispatcherQueueOptions { dwSize: size_of::<DispatcherQueueOptions>() as u32, threadType: DQTYPE_THREAD_CURRENT, apartmentType: DQTAT_COM_STA }).unwrap()
+        };
+        let gfx = Gfx::new().unwrap();
+        let mut st = demo(true, None, None);
+        pick(&mut st, "islands-wave").unwrap();
+        let ctx = Ctx { apps: 10, monitor: 1, w: 1920.0, h: 1080.0 };
+        let draw = |st: &State| {
+            let what = What::Island(Island::Status);
+            let (w, h) = views::size(st, &gfx.shared, ctx, &what);
+            let mut out = Out::default();
+            gfx.offscreen(w.ceil() as u32, h.ceil() as u32, 1.0, |p| {
+                let mut ui = Ui::new(p, st, ctx);
+                views::draw(&mut ui, &what);
+                out = ui.out;
+            }).unwrap();
+            out
+        };
+        st.track.as_mut().unwrap().title = "Sol".into();
+        let short = draw(&st);
+        assert!(short.marquee.is_none());
+        st.track.as_mut().unwrap().title = "Uma música com um título muito maior que a cápsula".into();
+        let long = draw(&st);
+        assert_eq!(long.capsule, short.capsule);
+        let (area, text, style) = long.marquee.unwrap();
+        assert!(area.right() < long.wave.unwrap().0.x);
+        let _layer = smooth_compose::parts::Marquee::new(&gfx, area, 1.0, &text, style).unwrap();
+        st.cfg.islands.sound_wave = false;
+        assert!(draw(&st).marquee.unwrap().0.w > area.w);
+        st.cfg.look.marquee = false;
+        assert!(draw(&st).marquee.is_none());
+        st.cfg.look.marquee = true;
+        st.look.animations = false;
+        assert!(draw(&st).marquee.is_none());
+        st.look.animations = true;
+        st.player.offset = 2.0;
+        assert!(draw(&st).marquee.is_none());
+        st.player.offset = 0.0;
+        st.track = None;
+        assert!(draw(&st).marquee.is_none());
+    }
+
     /// Light under the pointer that all but touches what is beside it looks like a mistake.
     #[test]
     fn highlights_keep_apart() {
@@ -686,6 +1125,7 @@ mod tests {
             .split(' ')
             .map(String::from)
             .collect();
+        names.extend(["studio","studio-colours","studio-apps","studio-position","studio-profiles"].into_iter().map(String::from));
         names.extend(Page::ALL.iter().map(|p| format!("settings-{p:?}").to_lowercase()));
         names.extend(Island::ALL.iter().map(|i| format!("widget-{i:?}").to_lowercase()));
         let mut bad = vec![];

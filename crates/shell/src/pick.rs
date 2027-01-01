@@ -117,3 +117,47 @@ pub fn colour(link: &Link) {
         STATE.store(IDLE, SeqCst);
     });
 }
+
+/// Visual profiles contain only the island finish. Keep dialog and disk I/O off the UI thread.
+pub fn style_file(link: &Link, display: Option<String>, export: Option<smooth_core::config::Finish>) {
+    let link = link.clone();
+    smooth_platform::util::thread("style-file", move || unsafe {
+        CoUninitialize();
+        let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+        let pick = || -> Result<String> {
+            let dialog: IFileDialog = if export.is_some() {
+                let d: IFileSaveDialog = CoCreateInstance(&FileSaveDialog, None, CLSCTX_ALL)?;
+                d.SetFileName(w!("Smooth.json"))?;
+                d.cast()?
+            } else {
+                let d: IFileOpenDialog = CoCreateInstance(&FileOpenDialog, None, CLSCTX_ALL)?;
+                d.cast()?
+            };
+            dialog.SetDefaultExtension(w!("json"))?;
+            dialog.SetFileTypes(&[COMDLG_FILTERSPEC { pszName: w!("Smooth (*.json)"), pszSpec: w!("*.json") }])?;
+            dialog.Show(None)?;
+            Ok(smooth_platform::util::take(dialog.GetResult()?.GetDisplayName(SIGDN_FILESYSPATH)?))
+        };
+        let Ok(path) = pick() else { return };
+        let result = || -> std::result::Result<_, ()> {
+            if !path.to_ascii_lowercase().ends_with(".json") { return Err(()); }
+            if let Some(f) = export {
+                let json = serde_json::json!({"smooth_islands_v1": f});
+                let data = serde_json::to_vec_pretty(&json).map_err(|_| ())?;
+                std::fs::write(path, data).map_err(|_| ())?;
+                Ok(None)
+            } else {
+                use std::io::Read;
+                let mut bytes = vec![];
+                std::fs::File::open(path).map_err(|_| ())?.take(16385).read_to_end(&mut bytes).map_err(|_| ())?;
+                if bytes.len() > 16384 { return Err(()); }
+                let mut json: serde_json::Value = serde_json::from_slice(&bytes).map_err(|_| ())?;
+                let value = json["smooth_islands_v1"].take();
+                if !value["radius"].is_u64() || !value["blur"].is_u64() { return Err(()); }
+                let f: smooth_core::config::Finish = serde_json::from_value(value).map_err(|_| ())?;
+                Ok(Some(f.bounded()))
+            }
+        };
+        link.send(Msg::StyleFile(display, result()));
+    });
+}

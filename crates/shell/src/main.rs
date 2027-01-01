@@ -2,6 +2,7 @@
 mod acts;
 mod app;
 mod autostart;
+mod desktop;
 mod clips;
 mod drop;
 mod guard;
@@ -15,6 +16,7 @@ mod layout;
 mod overlay;
 mod parts;
 mod permanent;
+mod player;
 mod pick;
 mod render;
 mod search;
@@ -36,7 +38,8 @@ use windows::Win32::System::Console::{AttachConsole, ATTACH_PARENT_PROCESS};
 use windows::Win32::UI::HiDpi::*;
 
 const HELP: &str = "smooth-desktop [option]
-  (nothing)     start, or open the settings of the running copy
+  (nothing)     start with saved settings (default: temporarily replace the taskbar)
+  --replace     temporary taskbar replacement with recovery guard
   --try         start beside the Windows taskbar: nothing is hidden, no keys are taken
   --files [path]  the file manager
   --tasks       the task manager
@@ -52,6 +55,10 @@ const HELP: &str = "smooth-desktop [option]
 const PATIENCE: Duration = Duration::from_secs(2);
 
 fn main() {
+    // The guard and --restore must see the same recovery file as --replace.
+    if std::env::var_os("SMOOTH_HOME").is_none() {
+        std::env::set_var("SMOOTH_HOME", util::data_dir().with_file_name("SmoothIslands"));
+    }
     let args: Vec<String> = std::env::args().skip(1).collect();
     let arg = |i: usize| args.get(i).map_or("", |s| s.as_str());
     // Windows starts its shell by the name of the file alone.
@@ -64,7 +71,7 @@ fn main() {
         permanent::INTERCEPT => return intercept::asked(),
         permanent::SHELL => return wrapper::be(),
         autostart::FLAG => return autostart::run(),
-        permanent::ON => std::process::exit(permanent::turn_on(arg(1)) as i32),
+        permanent::ON => std::process::exit(2),
         permanent::OFF => std::process::exit(permanent::turn_off() as i32),
         _ => {}
     }
@@ -84,7 +91,9 @@ fn main() {
     let _ = unsafe { SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2) };
     smooth_core::i18n::set_language(util::system_look().language);
     match first {
-        "" | "--try" => run(first == "--try"),
+        "" | "--try" | "--replace" => {
+            run(first == "--try", first == "--replace")
+        },
         "--render" => {
             if let Err(e) = render::run(&args[1..]) {
                 eprintln!("{e}");
@@ -94,6 +103,7 @@ fn main() {
         "--guard" => guard::detach(arg(1).parse().unwrap_or(0)),
         "--watch" => guard::watch(arg(1).parse().unwrap_or(0)),
         "--restore" => {
+            smooth_platform::native_banners::restore();
             parts::give_folders();
             taskbar::restore();
         }
@@ -112,9 +122,9 @@ fn main() {
         }
         "--keys-install" => end(install::keys_install()),
         "--keys-remove" => end(install::keys_remove()),
-        "--install" => end(install::install()),
-        "--uninstall" => end(install::uninstall()),
-        "--version" => println!("{} {}", smooth_core::APP, env!("CARGO_PKG_VERSION")),
+        "--install" => println!("Orla-Setup.exe"),
+        "--uninstall" => { smooth_platform::util::open("ms-settings:appsfeatures"); }
+        "--version" => println!("Orla {}", smooth_core::release::Version::own()),
         "--help" | "-h" | "/?" => println!("{HELP}"),
         other => {
             eprintln!("unknown option: {other}\n{HELP}");
@@ -123,7 +133,7 @@ fn main() {
     }
 }
 
-fn run(trial: bool) {
+fn run(trial: bool, force_replace: bool) {
     let since = Instant::now();
     while !guard::alone() {
         // The other copy may be about to end. Then this one takes its place.
@@ -133,31 +143,32 @@ fn run(trial: bool) {
             _ => std::thread::sleep(Duration::from_millis(50)),
         }
     }
+    smooth_platform::native_banners::restore();
     let var = |k: &str| std::env::var(k).ok();
     let screens = var("SMOOTH_SCREEN").map_or(0, |s| s.split(',').filter_map(|n| n.trim().parse::<u32>().ok()).filter(|n| *n < 32).fold(0, |bits, n| bits | 1 << n));
-    let how = app::Run { trial, hands_off: var("SMOOTH_TEST").is_some(), screens };
-    if !trial && !shell::active() {
-        // A copy that did not end properly may have left the taskbar hidden.
+    if taskbar::hidden() && !shell::active() {
         taskbar::give_back(PATIENCE);
-        install::renamed();
-        std::thread::spawn(install::renamed_autostart);
-        guard::start();
     }
+    // Do not hide Explorer if the independent recovery process could not attach.
+    let trial = trial || shell::active() || !guard::start();
+    let how = app::Run { trial, force_replace, hands_off: var("SMOOTH_TEST").is_some(), screens };
     let before = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |p| {
-        let text = format!("{} {}\n{p}\n{}\n", smooth_core::APP, env!("CARGO_PKG_VERSION"), std::backtrace::Backtrace::force_capture());
+        let text = format!("{} {}\n{p}\n{}\n", "Orla", smooth_core::release::Version::own(), std::backtrace::Backtrace::force_capture());
         let _ = std::fs::write(util::data_dir().join("crash.txt"), text);
         before(p);
     }));
-    match std::panic::catch_unwind(|| app::start(how)) {
+    let result = std::panic::catch_unwind(|| app::start(how));
+    if !trial { smooth_platform::native_banners::restore(); }
+    match result {
         Ok(Ok(())) => {}
         Ok(Err(e)) => {
-            taskbar::give_back(PATIENCE);
+            if !trial { taskbar::give_back(PATIENCE); }
             install::failed(&e);
             std::process::exit(1);
         }
         Err(_) => {
-            taskbar::give_back(PATIENCE);
+            if !trial { taskbar::give_back(PATIENCE); }
             std::process::exit(guard::PANIC as i32);
         }
     }

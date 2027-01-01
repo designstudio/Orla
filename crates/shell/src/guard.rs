@@ -17,8 +17,19 @@ fn spawn(how: &str, pid: u32) {
         let _ = Command::new(exe).args([how, &pid.to_string()]).creation_flags(CREATE_NEW_PROCESS_GROUP.0 | DETACHED_PROCESS.0).spawn();
     }
 }
-pub fn start() {
-    spawn("--guard", std::process::id());
+fn ready_name(pid: u32) -> HSTRING {
+    HSTRING::from(format!(r"Local\SmoothIslandsReady-{pid}"))
+}
+
+pub fn start() -> bool {
+    let pid = std::process::id();
+    unsafe {
+        let Ok(event) = CreateEventW(None, true, false, &ready_name(pid)) else { return false };
+        spawn("--guard", pid);
+        let ready = WaitForSingleObject(event, 3000) == WAIT_OBJECT_0;
+        let _ = CloseHandle(event);
+        ready
+    }
 }
 /// The guard is started by a process that ends at once. That way it belongs to nobody, and
 /// "End process tree" in Task Manager does not reach it.
@@ -32,6 +43,10 @@ pub fn watch(pid: u32) {
         let Ok(p) = OpenProcess(PROCESS_SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION, false, pid) else {
             return taskbar::restore();
         };
+        if let Ok(event) = OpenEventW(EVENT_MODIFY_STATE, false, &ready_name(pid)) {
+            let _ = SetEvent(event);
+            let _ = CloseHandle(event);
+        }
         // Holds almost nothing in memory while it waits.
         let _ = SetProcessWorkingSetSize(GetCurrentProcess(), usize::MAX, usize::MAX);
         let started = util::now();
@@ -43,6 +58,7 @@ pub fn watch(pid: u32) {
     };
     // The next copy may be there already. It looks after the taskbar itself.
     if !running() {
+        smooth_platform::native_banners::restore();
         crate::parts::give_folders();
         taskbar::restore();
     }
@@ -53,7 +69,7 @@ pub fn watch(pid: u32) {
     let (code, lived) = code;
     if (code == PANIC || code >= 0xC000_0000) && lived > 60 {
         if let Ok(exe) = std::env::current_exe() {
-            let _ = Command::new(exe).spawn();
+            let _ = Command::new(exe).arg("--try").spawn();
         }
         return;
     }

@@ -175,6 +175,15 @@ fn language_name(id: u16) -> String {
     unsafe { windows::Win32::Globalization::LCIDToLocaleName(id as u32, Some(&mut name), 0) };
     text(&name)
 }
+/// Input locale of the foreground window, independent of the display language.
+pub fn input_language() -> String {
+    unsafe {
+        let thread = GetWindowThreadProcessId(GetForegroundWindow(), None);
+        if thread == 0 { return String::new(); }
+        let locale = language_name(GetKeyboardLayout(thread).0 as usize as u16);
+        locale.split('-').next().unwrap_or_default().to_ascii_uppercase()
+    }
+}
 /// The languages of the keyboards the user can switch between.
 pub fn typed_languages() -> Vec<String> {
     let mut all = [windows::Win32::UI::Input::KeyboardAndMouse::HKL::default(); 32];

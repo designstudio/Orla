@@ -10,6 +10,7 @@ use std::rc::Rc;
 pub const W: f32 = 880.0;
 pub const H: f32 = 620.0;
 const NAV: f32 = 216.0;
+
 const ROW_PAD: f32 = 16.0;
 const CTL_PAD: f32 = 8.0;
 const ROW_RADIUS: f32 = 14.0;
@@ -18,12 +19,14 @@ fn page(p: Page) -> (char, &'static str) {
     match p {
         Page::General => (g::SETTINGS, tr("General")),
         Page::Look => (g::BRUSH, tr("Appearance")),
+        Page::Studio => (g::WINDOW, tr("Islands")),
         Page::Bar => (g::APPS, tr("Bar")),
+        Page::SystemIcons => (g::SCREEN, tr("System icons")),
         Page::Home => (g::HOME, tr("Home panel")),
         Page::Search => (g::SEARCH, tr("Start and search")),
         Page::Alerts => (g::BELL, tr("Notifications")),
         Page::Keys => (g::KEYBOARD, tr("Shortcuts")),
-        Page::Feeds => (g::GLOBE, tr("Weather and accounts")),
+        Page::Feeds => (g::GLOBE, tr("Weather")),
         Page::Privacy => (g::SHIELD, tr("Privacy")),
         Page::About => (g::INFO, tr("About")),
     }
@@ -35,11 +38,25 @@ pub fn draw(ui: &mut Ui, p: Page) {
     let mut nav = a.cut_left(NAV).inset(12.0, 14.0);
     let mut top = nav.cut_top(46.0);
     top.cut_left(8.0);
-    mark(ui, top.cut_left(22.0).center(20.0, 20.0));
+    let logo = top.cut_left(22.0).center(22.0, 22.0);
+    if ui.st.cfg.islands.enabled {
+        use smooth_core::color::rgb;
+        let u = logo.w / 256.0;
+        let tile = |x: f32, y: f32, w: f32, h: f32, r: f32, color| {
+            ui.p.fill(rect(logo.x+x*u, logo.y+y*u, w*u, h*u), r*u, rgb(color));
+        };
+        tile(8.,8.,240.,240.,66.,0x10263b);
+        tile(44.,59.,168.,138.,69.,0x65e4d0);
+        tile(82.,97.,92.,62.,31.,0x10263b);
+        tile(140.,121.,85.,44.,22.,0x10263b);
+        tile(152.,129.,60.,28.,14.,0xffcb83);
+    } else { mark(ui, logo); }
     top.cut_left(10.0);
-    ui.text(smooth_core::APP, top, 15.0, 600, c.text);
+    ui.text("Orla", top, 15.0, 600, c.text);
     nav.cut_top(6.0);
     for x in Page::ALL {
+        if !ui.st.cfg.islands.enabled && x == Page::Studio { continue; }
+        if ui.st.cfg.islands.enabled && !matches!(x, Page::General | Page::Look | Page::Studio | Page::Bar | Page::SystemIcons | Page::Alerts | Page::Feeds | Page::About) { continue; }
         let r = nav.cut_top(40.0).inset(0.0, 2.0);
         let on = x == p;
         let (gl, name) = page(x);
@@ -59,6 +76,7 @@ pub fn draw(ui: &mut Ui, p: Page) {
     ui.text(page(p).1, head, 20.0, 600, c.text);
     a.cut_top(8.0);
     a.cut_bottom(8.0);
+    if p == Page::Studio { studio::preview(ui, head, &mut a); }
     // Measure the page by laying it out without painting.
     let h = {
         let mut l = List { ui, a: rect(0.0, 0.0, a.w, 1e5), dry: true, viewport: None, clipped: false };
@@ -171,6 +189,11 @@ impl List<'_, '_, '_> {
     fn field(&mut self, title: &str, sub: &str, f: Field, hint: &str) {
         let w = (self.a.w - 2.0 * ROW_PAD) * 0.36;
         if let Some(q) = self.row(title, sub, w) {
+            if f == Field::Hex {
+                let color = smooth_core::color::Color::parse(self.ui.st.draft(f)).unwrap_or(self.ui.c.accent);
+                self.ui.p.circle(q.right() - w - 22.0, q.cy(), 11.0, self.ui.c.text);
+                self.ui.p.circle(q.right() - w - 22.0, q.cy(), 10.0, color);
+            }
             self.ui.field(rect(q.right() - w, q.cy() - 17.0, w, 34.0), f, hint, None, 13.0);
             if let Some(s) = self.ui.out.spots.last_mut() {
                 s.detail = title.into();
@@ -204,6 +227,7 @@ macro_rules! picks {
     };
 }
 
+mod studio;
 pub fn island_name(i: Island) -> &'static str {
     match i {
         Island::Status => tr("Clock and status"),
@@ -219,6 +243,23 @@ pub fn island_name(i: Island) -> &'static str {
         Island::Wallpaper => tr("Wallpaper"),
         Island::ShowDesktop => tr("Show desktop"),
     }
+}
+
+fn calendars(l: &mut List, cfg: &smooth_core::config::Config) {
+    l.section(tr("Calendars"));
+    for (i, u) in cfg.feeds.calendars.iter().enumerate() {
+        l.button(
+            &short_url(u),
+            tr("Refreshes every half hour"),
+            tr("Remove"),
+            Act::Set(Rc::new(move |c| {
+                if i < c.feeds.calendars.len() {
+                    c.feeds.calendars.remove(i);
+                }
+            })),
+        );
+    }
+    l.field(tr("Add a calendar"), tr("Private .ics address from Google, Outlook or Apple"), Field::Calendar, "https://…");
 }
 
 fn rows(l: &mut List, p: Page) {
@@ -245,6 +286,29 @@ fn rows(l: &mut List, p: Page) {
             l.pick(tr("Size"), "", picks!(cfg.general.size, general.size; tr("Small") => Size::Small, tr("Normal") => Size::Normal, tr("Large") => Size::Large, tr("Larger") => Size::Larger));
             l.pick(tr("Clock"), "", picks!(cfg.general.clock, general.clock; tr("Automatic") => Clock::Auto, tr("24 h") => Clock::H24, tr("12 h") => Clock::H12));
             l.toggle(tr("Week starts on Monday"), "", cfg.general.week_starts_monday, |c| c.general.week_starts_monday ^= true);
+            if cfg.islands.enabled {
+                if !st.preview_only && !p.fixed() {
+                    l.switch(tr("Start with Windows"), "", st.autostart, Act::Autostart(!st.autostart));
+                }
+                l.toggle("Alt+Tab (Smooth)", "", cfg.islands.switcher, |c| c.islands.switcher ^= true);
+                l.toggle(tr("Camera and microphone indicators"), "", cfg.islands.privacy, |c| c.islands.privacy ^= true);
+                l.toggle("Dynamic Island", &format!("{} / {}", tr("Volume"), tr("Brightness")), cfg.islands.dynamic, |c| {
+                    c.islands.dynamic ^= true;
+                    if !c.islands.dynamic && c.islands.notification_style.island() {
+                        c.islands.notification_style = if c.islands.notification_style.floating() { NotificationStyle::Smooth } else { NotificationStyle::Windows };
+                    }
+                });
+                if cfg.islands.dynamic {
+                    l.pick(tr("Priority"), "Dynamic Island", picks!(cfg.islands.island_priority, islands.island_priority;
+                        tr("Auto") => 0, tr("Notifications") => 1, tr("Music") => 2));
+                }
+                l.toggle(tr("Notifications"), "", cfg.home.notifications, |c| c.home.notifications ^= true);
+                l.button(tr("Animated notifications"), "", tr("Open settings"), Act::Open(What::Settings(Page::Alerts)));
+                l.toggle(tr("Smooth calendar"), "", cfg.islands.calendar, |c| c.islands.calendar ^= true);
+                if cfg.islands.calendar { calendars(l, cfg); }
+                l.toggle(tr("Step aside for games"), "", cfg.games.step_aside, |c| c.games.step_aside ^= true);
+                return;
+            }
             l.section("Windows");
             if !p.fixed() {
                 l.switch(tr("Start with Windows"), "", st.autostart, Act::Autostart(!st.autostart));
@@ -273,6 +337,7 @@ fn rows(l: &mut List, p: Page) {
             }
             l.toggle(tr("Step aside for games"), tr("Hide the bar in full-screen games"), cfg.games.step_aside, |c| c.games.step_aside ^= true);
         }
+        Page::Studio => studio::controls(l),
         Page::Look => {
             l.section(tr("Glass"));
             l.pick(tr("Theme"), "", picks!(cfg.look.theme, look.theme; tr("Dark") => Theme::Dark, tr("Light") => Theme::Light, tr("Like Windows") => Theme::Auto));
@@ -286,6 +351,12 @@ fn rows(l: &mut List, p: Page) {
                 l.ui.slider(r, (cfg.look.tint - 0.3) / 0.65, None, tr("Tint"), Slide::Tint);
             }
             accent(l);
+            l.field("HEX", "#RRGGBB", Field::Hex, "#7AA2F7");
+            l.toggle(tr("Monochrome"), "", cfg.look.accent == "mono", |c| {
+                c.look.accent = if c.look.accent == "mono" { "windows" } else { "mono" }.into();
+            });
+            l.pick(tr("Quick settings"), "", picks!(cfg.look.quick_style, look.quick_style;
+                tr("Auto") => 0, tr("Neutral") => 1, tr("Accent") => 2));
             l.field(tr("Typeface"), "", Field::Font, "Segoe UI");
             l.section(tr("Motion"));
             l.pick(tr("Character"), "", picks!(cfg.look.style, look.style; tr("Springy") => MotionStyle::Springy, tr("Calm") => MotionStyle::Calm));
@@ -297,8 +368,51 @@ fn rows(l: &mut List, p: Page) {
                 l.note(tr("Animation effects are switched off in Windows, so everything appears at once here too."));
             }
         }
+        Page::SystemIcons => {
+            let i = &cfg.islands;
+            l.section(tr("Clock and status"));
+            for (item, label) in [(Control::Network, tr("Network")), (Control::Volume, tr("Volume")),
+                (Control::Tray, tr("Tray icons")), (Control::Clock, tr("Clock"))] {
+                let on = i.visible_controls().any(|x| x == item);
+                l.switch(label, "", on, Act::Set(Rc::new(move |c| c.islands.set_visible(item, !on))));
+            }
+            l.toggle(tr("Battery"), "", i.battery, |c| c.islands.battery ^= true);
+            if i.battery {
+                l.toggle(tr("Grayscale battery"), "", i.battery_mono, |c| c.islands.battery_mono ^= true);
+            }
+            l.toggle(tr("Input language"), "", i.input_language, |c| c.islands.input_language ^= true);
+            l.pick(tr("Notification bell"), "", picks!(i.bell, islands.bell;
+                tr("Never") => Bell::Hidden, tr("New only") => Bell::Pending, tr("Always") => Bell::Always));
+            l.toggle(tr("Show desktop"), "", i.desktop_width != 0, |c| {
+                c.islands.desktop_width = if c.islands.desktop_width == 0 { 16 } else { 0 };
+            });
+            if i.desktop_width != 0 {
+                l.pick(tr("Size"), tr("Show desktop"), picks!(i.desktop_width, islands.desktop_width;
+                    "8" => 8, "16" => 16, "24" => 24, "32" => 32));
+            }
+            l.section(tr("Privacy"));
+            l.toggle(tr("Camera and microphone indicators"), "", i.privacy, |c| c.islands.privacy ^= true);
+            if i.privacy {
+                l.toggle(tr("Microphone"), "", i.microphone, |c| c.islands.microphone ^= true);
+                l.toggle(tr("Camera"), "", i.camera, |c| c.islands.camera ^= true);
+            }
+            l.toggle(tr("Location"), "", i.location, |c| c.islands.location ^= true);
+        }
         Page::Bar => {
             l.section(tr("Position"));
+            if cfg.islands.enabled {
+                if !st.preview_only {
+                    l.toggle(tr("Replace the taskbar"), tr("The Windows taskbar hides while this runs"), cfg.general.replace_taskbar, |c| c.islands.hide_windows ^= true);
+                }
+                l.toggle(tr("Virtual desktops"), "Win + Tab", cfg.islands.desktops, |c| c.islands.desktops ^= true);
+                l.field("Launcher", tr("Choose a local .exe"), Field::Launcher, "Windows");
+                l.pick(tr("Window previews"), "", picks!(cfg.islands.preview_size, islands.preview_size;
+                    tr("Small") => 0, tr("Normal") => 1, tr("Large") => 2));
+                l.pick(tr("Preview delay"), "", picks!(cfg.islands.preview_delay, islands.preview_delay;
+                    "200 ms" => 200, "450 ms" => 450, "800 ms" => 800));
+                l.pick(tr("Apps"), "", picks!(cfg.islands.apps_anchor, islands.apps_anchor; tr("Left") => Anchor::Left, tr("Center") => Anchor::Center, tr("Right") => Anchor::Right));
+                l.pick(tr("Clock and status"), "", picks!(cfg.islands.status_anchor, islands.status_anchor; tr("Left") => Anchor::Left, tr("Center") => Anchor::Center, tr("Right") => Anchor::Right));
+            }
             l.pick(tr("Start"), "", picks!(cfg.bar.start_on_left, bar.start_on_left; tr("Left") => true, tr("Right") => false));
             l.pick(tr("Place on the screen"), "", picks!(cfg.bar.edge, bar.edge; tr("Bottom") => Edge::Bottom, tr("Top") => Edge::Top));
             l.toggle(tr("On every screen"), "", cfg.bar.all_screens, |c| c.bar.all_screens ^= true);
@@ -309,28 +423,65 @@ fn rows(l: &mut List, p: Page) {
                     picks!(cfg.bar.apps_on, bar.apps_on; tr("All") => AppsOn::Everywhere, tr("All on main") => AppsOn::MainAndOwn, tr("Only its own") => AppsOn::Own),
                 );
             }
-            l.toggle(tr("Floating panels"), tr("Open panels without moving the icons on the bar"), cfg.bar.floating_panels, |c| c.bar.floating_panels ^= true);
+            if !cfg.islands.enabled { l.toggle(tr("Floating panels"), tr("Open panels without moving the icons on the bar"), cfg.bar.floating_panels, |c| c.bar.floating_panels ^= true); }
             l.pick(
                 tr("Hide by itself"),
                 tr("Touch the screen edge to bring it back"),
                 picks!(cfg.bar.hide, bar.hide; tr("Never") => Hide::Never, tr("When in the way") => Hide::Covered, tr("Always") => Hide::Always),
             );
-            match cfg.bar.hide {
+            if !cfg.islands.enabled || cfg.general.replace_taskbar && cfg.bar.hide == Hide::Never { match cfg.bar.hide {
                 Hide::Never => l.toggle(tr("Keep space for the bar"), tr("Maximised windows end above it"), cfg.bar.reserve_space, |c| c.bar.reserve_space ^= true),
                 Hide::Covered => l.note(tr("The bar leaves while a window reaches it. The pill still comes out for notifications, codes and the volume.")),
                 Hide::Always => l.note(tr("The pill still comes out for notifications, codes and the volume.")),
             }
+            }
             let edge_label = if cfg.bar.edge == Edge::Bottom { tr("Gap below the bar") } else { tr("Gap above the bar") };
             l.gap_slider(edge_label, cfg.bar.edge_gap, Slide::EdgeGap);
-            if cfg.bar.hide == Hide::Never && cfg.bar.reserve_space {
+            if cfg.bar.hide == Hide::Never && cfg.bar.reserve_space && cfg.general.replace_taskbar {
                 l.gap_slider(tr("Gap between the bar and windows"), cfg.bar.work_area_gap, Slide::WorkAreaGap);
             }
-            l.button(tr("Bar gaps"), "", tr("Reset"), Act::Set(Rc::new(|c| {
-                let defaults = Bar::default();
+            let display = st.display_names.get(&l.ui.ctx.monitor).cloned();
+            l.button(tr("Bar gaps"), "", tr("Reset"), Act::Set(Rc::new(move |c| {
+                if c.islands.enabled {
+                    if let Some(name) = &display { c.islands.monitors.remove(name); }
+                }
+                let defaults = if c.islands.enabled { Config::desktop_defaults().bar } else { Bar::default() };
                 c.bar.edge_gap = defaults.edge_gap;
                 c.bar.work_area_gap = defaults.work_area_gap;
             })));
             l.section(tr("Islands"));
+            if cfg.islands.enabled {
+                use Control::*;
+                let name = |item| match item {
+                    Media => tr("Music"), Tray => tr("Tray icons"), Network => tr("Network"),
+                    Volume => tr("Volume"), Clock => tr("Clock"),
+                };
+                let controls: Vec<_> = cfg.islands.visible_controls().collect();
+                for item in [Media, Tray, Network, Volume, Clock] {
+                    let on = controls.contains(&item);
+                    l.switch(name(item), "", on, Act::Set(Rc::new(move |c| {
+                        c.islands.set_visible(item, !on);
+                    })));
+                    if item == Media && on {
+                        l.toggle(tr("Sound wave"), tr("Music"), cfg.islands.sound_wave, |c| c.islands.sound_wave ^= true);
+                        l.toggle(tr("Hide the player when nothing is playing"), "", cfg.islands.auto_hide_media, |c| c.islands.auto_hide_media ^= true);
+                    }
+                }
+                l.section(tr("Island order"));
+                for (index, &item) in controls.iter().enumerate() {
+                    let Some(row) = l.row(name(item), "", 82.0) else { continue; };
+                    for (offset, glyph, label, step) in [(70.0, g::UP, tr("Move left"), -1isize), (32.0, g::DOWN, tr("Move right"), 1isize)] {
+                        let Some(to) = index.checked_add_signed(step).filter(|&i| i < controls.len()) else { continue; };
+                        let r = rect(row.right() - offset, row.cy() - 15.0, 32.0, 30.0);
+                        let other = controls[to];
+                        let act = Act::Set(Rc::new(move |c| c.islands.swap_visible(item, other)));
+                        l.ui.button(r, Some(glyph), "", Kind::Normal, act).detail = format!("{} · {}", name(item), label);
+                    }
+                }
+                if cfg.general.replace_taskbar {
+                    l.button(tr("Tray icons"), "", tr("Choose"), Act::Open(What::Quick(Quick::Tray)));
+                }
+            } else {
             l.note(tr("Drag islands along the bar to arrange them."));
             l.note(tr("Hold a file over empty bar space to show the desktop."));
             l.toggle(tr("Show all app tray icons"), tr("Extra icons stay in the tray overflow"), cfg.bar.all_tray_icons, |c| {
@@ -366,8 +517,21 @@ fn rows(l: &mut List, p: Page) {
             if cfg.bar.order.contains(&Island::Disk) {
                 l.pick(tr("On the disk island"), "", picks!(cfg.bar.disk, bar.disk; tr("Free space") => DiskShows::Free, tr("Activity") => DiskShows::Activity));
             }
+            }
             l.section(tr("Apps"));
-            l.toggle(tr("Middle-click to close an app"), tr("Closes all its windows instead of opening a new one"), cfg.bar.middle_click_closes, |c| c.bar.middle_click_closes ^= true);
+            let i = &cfg.islands;
+            if i.enabled {
+                l.toggle(tr("Per-app volume"), tr("Scroll over an app icon"), i.app_volume, |c| c.islands.app_volume ^= true);
+                if i.app_volume {
+                    l.pick(tr("Volume step"), "", picks!(i.volume_step, islands.volume_step; "1%" => 1, "2%" => 2, "5%" => 5, "10%" => 10));
+                    l.toggle("Ctrl + Scroll", tr("Per-app volume"), i.ctrl_scroll, |c| c.islands.ctrl_scroll ^= true);
+                    l.toggle(tr("Ctrl + click to mute"), "", i.ctrl_mute, |c| c.islands.ctrl_mute ^= true);
+                    l.toggle(tr("Middle-click to mute"), "", i.middle_mute, |c| c.islands.middle_mute ^= true);
+                }
+            }
+            if !(i.enabled && i.app_volume && i.middle_mute) {
+                l.toggle(tr("Middle-click to close an app"), tr("Closes all its windows instead of opening a new one"), cfg.bar.middle_click_closes, |c| c.bar.middle_click_closes ^= true);
+            }
             if let Some(q) = l.row(tr("App icon size"), "", 250.0) {
                 let size = cfg.bar.icon_size;
                 let slider = rect(q.right() - 198.0, q.cy() - 14.0, 132.0, 28.0);
@@ -408,6 +572,32 @@ fn rows(l: &mut List, p: Page) {
             l.toggle(tr("Show all apps"), tr("Without them only the pinned ones; search still finds everything"), cfg.search.all_apps, |c| c.search.all_apps ^= true);
             l.section(tr("Good to know"));
             l.note(tr("Type a sum to calculate it, “timer 10” to start a timer, “yt”, “gh”, “wiki” or “maps” and a few words to search there."));
+        }
+        Page::Alerts if cfg.islands.enabled => {
+            use NotificationStyle::*;
+            l.toggle(tr("Notifications"), "", cfg.home.notifications, |c| c.home.notifications ^= true);
+            if cfg.home.notifications {
+                l.section(tr("Animated notifications"));
+                for (mode, label) in [(Windows, "Windows"), (Smooth, "Toast Smooth"),
+                    (Island, "Dynamic Island"), (Both, "Toast Smooth + Dynamic Island")] {
+                    let selected = cfg.islands.notification_style == mode;
+                    let Some(r) = l.card(label, "", 40.0) else { continue };
+                    let c = l.ui.c;
+                    let x = r.right() - 24.0;
+                    l.ui.p.circle(x, r.cy(), 9.0, if selected { c.accent } else { c.line });
+                    l.ui.p.circle(x, r.cy(), if selected { 4.0 } else { 7.5 }, if selected { c.on_accent } else { c.well });
+                    l.ui.spot(r, label, ROW_RADIUS, Act::Set(Rc::new(move |c| {
+                        c.islands.notification_style = mode;
+                        if mode.island() { c.islands.dynamic = true; }
+                    }))).role = Role::Radio(selected);
+                }
+                if cfg.islands.notification_style != Windows {
+                    l.toggle(tr("Hide Windows banners"), tr("Restored when Smooth exits"), cfg.islands.hide_native_banners, |c| c.islands.hide_native_banners ^= true);
+                    l.toggle(tr("Do not disturb"), "", cfg.alerts.do_not_disturb, |c| c.alerts.do_not_disturb ^= true);
+                    l.pick(tr("For how long"), "", picks!(cfg.alerts.seconds, alerts.seconds; tr("4 s") => 4, tr("6 s") => 6, tr("10 s") => 10, tr("20 s") => 20));
+                }
+            }
+            l.button(tr("Windows notifications"), "", tr("Open settings"), Act::Url("ms-settings:notifications".into()));
         }
         Page::Alerts => {
             l.section(tr("Notifications"));
@@ -472,10 +662,22 @@ fn rows(l: &mut List, p: Page) {
             l.note(tr("While a window that runs as administrator is in front, Windows keeps these keys to itself."));
         }
         Page::Feeds => {
+            if cfg.islands.enabled {
+                l.toggle(tr("Weather when idle"), "Dynamic Island", cfg.islands.idle_weather && cfg.islands.dynamic, |c| {
+                    c.islands.idle_weather = !(c.islands.idle_weather && c.islands.dynamic);
+                    if c.islands.idle_weather { c.islands.dynamic = true; }
+                });
+            }
             l.section(tr("Weather"));
             match &cfg.weather.town {
                 Some(t) => l.button(&t.name, &t.region, tr("Remove"), Act::Set(Rc::new(|c| c.weather.town = None))),
                 None => {
+                    if st.detecting_town {
+                        l.note("ipwho.is …");
+                    } else {
+                        l.button(tr("Town"), "ipwho.is", tr("Detect by IP"), Act::DetectTown);
+                        if st.weather_failed { l.note(tr("Location unavailable")); }
+                    }
                     l.field(tr("Town"), tr("Weather comes from Open-Meteo once you choose one"), Field::Town, tr("Search for a town"));
                     for t in st.towns.iter().take(6) {
                         l.button(&t.name, &t.region, tr("Choose"), Act::Town(t.clone()));
@@ -483,20 +685,11 @@ fn rows(l: &mut List, p: Page) {
                 }
             }
             l.pick(tr("Units"), "", picks!(cfg.weather.units, weather.units; "°C" => Units::Celsius, "°F" => Units::Fahrenheit));
-            l.section(tr("Calendars"));
-            for (i, u) in cfg.feeds.calendars.iter().enumerate() {
-                l.button(
-                    &short_url(u),
-                    tr("Refreshes every half hour"),
-                    tr("Remove"),
-                    Act::Set(Rc::new(move |c| {
-                        if i < c.feeds.calendars.len() {
-                            c.feeds.calendars.remove(i);
-                        }
-                    })),
-                );
+            if cfg.islands.enabled {
+                l.button("Open-Meteo", "", "open-meteo.com", Act::Url("https://open-meteo.com/".into()));
+                return;
             }
-            l.field(tr("Add a calendar"), tr("Private .ics address from Google, Outlook or Apple"), Field::Calendar, "https://…");
+            calendars(l, cfg);
             l.section(tr("Accounts"));
             l.field("GitHub", tr("Shows public contributions of this user"), Field::Github, tr("User name"));
         }
@@ -511,7 +704,16 @@ fn rows(l: &mut List, p: Page) {
             l.button(tr("Your data"), "", tr("Open folder"), Act::Url(smooth_platform::util::data_dir().to_string_lossy().into_owned()));
         }
         Page::About => {
-            l.section(smooth_core::APP);
+            l.section("Orla");
+            if cfg.islands.enabled {
+                let ready = matches!(st.update, crate::update::Stage::Ready(_));
+                let version = format!("Orla {}", smooth_core::release::Version::own());
+                l.button(&version, &st.update.text(false), if ready { tr("Install now") } else { tr("Check now") }, Act::Update);
+                l.button("designstudio/Orla", "GitHub Releases", tr("Open"), Act::Url("https://github.com/designstudio/Orla/releases".into()));
+                l.note(concat!("Smooth Desktop ", env!("CARGO_PKG_VERSION"), " · laroping · GPL-3.0"));
+                l.button(tr("Quit"), tr("The Windows taskbar comes back at once"), tr("Quit"), Act::Quit);
+                return;
+            }
             let ready = matches!(st.update, crate::update::Stage::Ready(_));
             let version = format!("{} {}", tr("Version"), env!("CARGO_PKG_VERSION"));
             l.button(&version, &st.update.text(cfg.general.updates), if ready { tr("Install now") } else { tr("Check now") }, Act::Update);

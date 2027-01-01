@@ -36,6 +36,8 @@ pub enum Backdrop {
 }
 
 pub struct GlassStyle {
+    /// Optional additional Gaussian blur over the native Windows host backdrop.
+    pub extra_blur: f32,
     pub backdrop: Backdrop,
     /// The blurred wallpaper, for live glass that has nothing else behind it. See `Glass::calm`.
     pub still: Option<CompositionBrush>,
@@ -63,25 +65,29 @@ const DROP: f32 = 0.08;
 
 impl GlassStyle {
     pub fn new(gfx: &Rc<Gfx>, backdrop: Backdrop, scale: f32, strength: f32) -> Result<GlassStyle> {
+        Self::with_bar(gfx, backdrop, scale, strength, Color::BLACK.alpha(strength))
+    }
+    pub fn with_bar(gfx: &Rc<Gfx>, backdrop: Backdrop, scale: f32, strength: f32, bar: Color) -> Result<GlassStyle> {
         // Everything is measured in units times the scale of the screen, so it looks the same on every one.
-        let nine = |reach: f32, corner: f32, strength: f32| -> Result<(CompositionBrush, f32, f32)> {
+        let nine = |reach: f32, corner: f32, colour: Color| -> Result<(CompositionBrush, f32, f32)> {
             let (reach, corner) = ((reach * scale).round(), (corner * scale).round());
             let inset = reach + corner;
             let n = (inset * 2.0) as u32 + 2;
-            let px = shadow_pixels(n, reach, corner, strength);
+            let px = shadow_pixels(n, reach, corner, colour);
             let layer = gfx.layer()?;
             layer.paint(n as f32, n as f32, 1.0, |p| p.raw(n, n, &px))?;
             layer.stretch()?;
             Ok((layer.brush().cast()?, reach, inset))
         };
         // In the order of `Cast`.
-        let shadows = [nine(20.0, 20.0, strength)?, nine(26.0, 27.0, strength)?, nine(16.0, 18.0, strength * 0.9)?, nine(8.0, 11.0, strength * 0.7)?, nine(26.0, 26.0, strength * 0.5)?];
+        let black = |v| Color::BLACK.alpha(strength * v);
+        let shadows = [nine(20.0, 20.0, bar)?, nine(26.0, 27.0, black(1.0))?, nine(16.0, 18.0, black(0.9))?, nine(8.0, 11.0, black(0.7))?, nine(26.0, 26.0, black(0.5))?];
         let blur = (20.0 * scale).round();
         if let Backdrop::Live = backdrop {
             // Ready before the first menu.
             gfx.effect(true, blur, h!("below"))?;
         }
-        Ok(GlassStyle { backdrop, still: None, limited_host: false, frame: None, blur, shadows })
+        Ok(GlassStyle { extra_blur: 0.0, backdrop, still: None, limited_host: false, frame: None, blur, shadows })
     }
 }
 
@@ -138,7 +144,7 @@ fn smooth_curve_has_no_inner_ring() {
     }
 }
 
-fn shadow_pixels(n: u32, reach: f32, corner: f32, strength: f32) -> Vec<u8> {
+fn shadow_pixels(n: u32, reach: f32, corner: f32, colour: Color) -> Vec<u8> {
     let half = n as f32 / 2.0;
     let edge = half - reach;
     let mut out = Vec::with_capacity((n * n * 4) as usize);
@@ -156,8 +162,9 @@ fn shadow_pixels(n: u32, reach: f32, corner: f32, strength: f32) -> Vec<u8> {
             // shadow hangs a little lower than the glass, and so far in it is still needed.
             let inside = (reach * DROP).round() + 1.0;
             let hollow = (d + inside + 1.0).clamp(0.0, 1.0);
-            let a = (soft * round * strength * hollow).clamp(0.0, 1.0);
-            out.extend_from_slice(&[0, 0, 0, (a * 255.0).round() as u8]);
+            let a = (soft * round * colour.a * hollow).clamp(0.0, 1.0);
+            let channel = |v: f32| (v * a * 255.0).round() as u8;
+            out.extend_from_slice(&[channel(colour.b), channel(colour.g), channel(colour.r), channel(1.0)]);
         }
     }
     out
@@ -456,7 +463,13 @@ impl Glass {
                 } else if let Ok(behind) = c.CreateHostBackdropBrush() {
                     // Raw blur washes colours out; put some life back.
                     let brush = self.gfx.effect(false, if p.dark { 1.55 } else { 1.35 }, h!("behind"))?;
-                    brush.SetSourceParameter(h!("behind"), &behind)?;
+                    if s.extra_blur > 0.0 && self.cast.get().0 == Cast::Bar {
+                        let blur = self.gfx.effect(true, s.extra_blur, h!("host"))?;
+                        blur.SetSourceParameter(h!("host"), &behind)?;
+                        brush.SetSourceParameter(h!("behind"), &blur)?;
+                    } else {
+                        brush.SetSourceParameter(h!("behind"), &behind)?;
+                    }
                     self.backdrop.SetBrush(&brush)?;
                     self.backdrop.SetIsVisible(true)?;
                 } else {
@@ -779,7 +792,7 @@ impl Glass {
             }
             self.tint.StartAnimation(h!("Opacity"), &a)?;
         }
-        zoom(&self.root, Some(0.93), 1.0, time + wait)
+        zoom(&self.root, Some(0.965), 1.0, time + wait)
     }
     /// Fade all of it. A half transparent group is drawn on its own first, and in there live glass does
     /// not see what is behind it: it would have another colour until the fade is over. So its layers
@@ -809,7 +822,7 @@ impl Glass {
         self.visible.set(false);
         self.fade_until.set(Some(Instant::now() + time));
         self.dim(None, 0.0, time, Duration::ZERO)?;
-        zoom(&self.root, None, 0.96, time)
+        zoom(&self.root, None, 0.98, time)
     }
     /// On its way out, but still to be seen.
     pub fn leaving(&self) -> bool {

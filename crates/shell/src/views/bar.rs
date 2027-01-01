@@ -55,7 +55,12 @@ impl<'a, 'p> Flow<'_, 'a, 'p> {
 }
 
 pub fn size(st: &State, sh: &Shared, ctx: Ctx, i: Island) -> (f32, f32) {
-    let h = if i == Island::Pill { pill_height(st) } else { H };
+    let h = match i {
+        Island::Apps if st.cfg.islands.enabled => 52.0,
+        Island::Status if st.cfg.islands.enabled => 48.0,
+        Island::Pill => pill_height(st),
+        _ => H,
+    };
     let mut f = Flow { ui: None, sh, c: st.pal, x: 0.0, h };
     island(&mut f, st, ctx, i);
     (f.x.ceil(), h)
@@ -239,7 +244,12 @@ fn room_for_tray(st: &State, ctx: Ctx) -> (Vec<usize>, usize) {
 }
 /// The icons that are to be seen on the bar itself.
 pub(super) fn tray_on_bar(st: &State, ctx: Ctx) -> Vec<usize> {
-    if !st.cfg.bar.order.contains(&Island::Tray) {
+    let visible = if st.cfg.islands.enabled {
+        ctx.w >= 680.0 && st.cfg.islands.visible_controls().any(|item| item == smooth_core::config::Control::Tray)
+    } else {
+        st.cfg.bar.order.contains(&Island::Tray)
+    };
+    if !visible {
         return vec![];
     }
     let (mut pins, visible) = room_for_tray(st, ctx);
@@ -275,6 +285,7 @@ fn island(f: &mut Flow, st: &State, ctx: Ctx, i: Island) {
         Island::Apps => return apps(f, st, ctx),
         Island::Tray => return tray(f, st, ctx),
         Island::ShowDesktop => return f.add(H, |ui, r| ui.p.icon(g::SCREEN, r, 18.0, c.text)),
+        Island::Status if st.cfg.islands.enabled => return controls(f, st, ctx),
         Island::Status => {
             f.gap(4.0);
             let chunk = |f: &mut Flow, label: &str, detail: String, act: Act, draw: &mut dyn FnMut(&mut Flow)| {
@@ -429,26 +440,376 @@ pub fn level_color(c: &Palette, level: u8) -> Color {
     }
 }
 
-fn apps(f: &mut Flow, st: &State, ctx: Ctx) {
+
+pub fn slot(st: &State, monitor: isize) -> f32 {
+    if st.cfg.islands.enabled {
+        (st.cfg.bar.icon_size + f32::from(st.finish(monitor).gap.min(36))).max(38.0)
+    } else {
+        SLOT
+    }
+}
+
+pub fn padding(width: f32) -> f32 {
+    if width < 720.0 { 8.0 } else { 27.0 }
+}
+
+fn caption(ui: &mut Ui, q: Rect, title: &str, line: &str, song: bool) {
+    use crate::player::{BLUR, DISTANCE};
+    let motion = &ui.st.player;
+    let current = title;
+    let (title, line) = motion.shown.as_ref().map_or((title, line), |(t, l)| (t.as_str(), l.as_str()));
+    let amount = motion.offset.abs() / DISTANCE;
+    let c = ui.c.text;
+    let x = q.x + 48.0;
+    let y = q.y + motion.offset;
+    let area = rect(x, y+5.0, q.w-60.0, 16.0);
+    let style = Ui::style(12.0, 700, c.alpha(1.0-amount), Align::Left);
+    // Let the outgoing caption finish its swap before attaching the scrolling layer.
+    let scroll = song && title == current && amount == 0.0 && ui.st.cfg.look.marquee
+        && ui.st.look.animations && ui.p.measure(title, style.size, style.weight) > area.w;
+    if scroll { ui.out.marquee = Some((area, title.to_owned(), style)); }
+    ui.p.blurred(BLUR * amount, |p| {
+        if !scroll { p.text(title, area, style); }
+        p.text(line, rect(x, y+20.0, q.w-60.0, 14.0), Ui::style(10.0, 400, c.alpha(0.85*(1.0-amount)), Align::Left));
+    });
+}
+
+fn transport(ui: &mut Ui, area: Rect, other: Option<&smooth_platform::media::Player>) {
+    use smooth_platform::media::{Button, Cmd};
+    let (playing, prev, toggle, next) = if let Some(p) = other {
+        (p.playing, p.can_prev.then_some(Cmd::Preview(p.key, Button::Previous)),
+            p.can_play_pause.then_some(Cmd::Preview(p.key, if p.playing { Button::Pause } else { Button::Play })),
+            p.can_next.then_some(Cmd::Preview(p.key, Button::Next)))
+    } else if let Some(t) = &ui.st.track {
+        (t.playing, t.can_prev.then_some(Cmd::Prev), Some(Cmd::Toggle), t.can_next.then_some(Cmd::Next))
+    } else { return };
+    let (glyph, label) = if playing { (g::PAUSE, tr("Pause")) } else { (g::PLAY, tr("Play")) };
+    for (i, (icon, name, cmd)) in [(g::PREV, tr("Previous"), prev), (glyph, label, toggle), (g::NEXT, tr("Next"), next)].into_iter().enumerate() {
+        let r = rect(area.x + 8.0 + i as f32 * 28.0, area.cy()-14.0, 28.0, 28.0);
+        ui.p.icon(icon, r, 14.0, if cmd.is_some() { ui.c.text } else { ui.c.faint });
+        let s = ui.spot(r, name, 14.0, cmd.map_or(Act::None, Act::Media));
+        s.player = true;
+        if matches!(s.act, Act::None) { s.glow = None; }
+    }
+}
+
+fn transient(ui: &mut Ui, st: &State, q: Rect, compact: bool, event: &Pill) {
+    let c = ui.c;
+    let icon = rect(q.x + if compact { 4.0 } else { 9.0 }, q.cy()-14.0, 28.0, 28.0);
+    let x = q.x + 44.0;
+    let w = q.w - 55.0;
+    match event {
+        Pill::Toast => {
+            let Some(t) = &st.toast else { return };
+            let n = &t.note;
+            if n.aumid.is_empty() { ui.p.icon(g::BELL, icon, 16.0, c.accent); }
+            else { ui.sender(n, icon); }
+            let title = if n.app.is_empty() { tr("Notifications") } else { &n.app };
+            let body = if n.title.is_empty() { &n.body } else { &n.title };
+            if !compact {
+                caption(ui, q, title, body, false);
+            }
+            let action = match &t.to {
+                To::Thread(id) => Act::Agent(id.clone()),
+                To::Sender if n.id != 0 => Act::NoteOpen(n.id),
+                _ => Act::Toggle(What::Home),
+            };
+            let spot = ui.spot(q, title, 20.0, action);
+            spot.detail = body.clone();
+        }
+        Pill::Volume if st.device_hint.is_some() => {
+            let name = st.device_hint.as_deref().unwrap_or_default();
+            ui.p.icon(g::DEVICES, icon, 16.0, c.text);
+            if !compact { caption(ui, q, name, tr("Connected"), false); }
+            ui.spot(q, name, 20.0, Act::Toggle(What::Quick(Quick::Main))).detail = tr("Connected").into();
+        }
+        Pill::Volume => {
+            let v = st.brightness_hint.unwrap_or(if st.sound.muted { 0.0 } else { st.sound.volume }).clamp(0.0, 1.0);
+            let (glyph, name) = if st.brightness_hint.is_some() { (g::SUN, tr("Brightness")) } else { (volume_glyph(st), tr("Volume")) };
+            ui.p.icon(glyph, icon, 16.0, c.text);
+            let value = percent(v);
+            if !compact {
+                let track = rect(x, q.cy()-2.5, w-40.0, 5.0);
+                ui.p.fill(track, 2.5, c.track);
+                if v > 0.0 { ui.p.fill(rect(x, track.y, (track.w*v).max(5.0), 5.0), 2.5, c.accent); }
+                ui.right(&value, rect(x+w-40.0, q.y, 40.0, q.h), 11.0, 600, c.text);
+            }
+            ui.spot(q, name, 20.0, Act::Toggle(What::Quick(Quick::Main))).detail = value;
+        }
+        _ => {}
+    }
+}
+
+pub const TRANSPORT: f32 = 96.0;
+
+pub fn transport_open(st: &State, ctx: Ctx) -> bool {
+    st.player.expanded == Some(ctx.monitor) && ctx.w >= 400.0
+        && (st.track.is_some() || crate::player::alternate(st).is_some())
+        && st.cfg.islands.visible_controls().any(|item| item == smooth_core::config::Control::Media)
+}
+
+fn controls(f: &mut Flow, st: &State, ctx: Ctx) {
+    use smooth_core::config::Control::*;
     let c = f.c;
+    let compact = ctx.w < 680.0;
+    let media_width = if compact { 36.0 } else if ctx.w < 1300.0 { 132.0 } else { 168.0 };
+    let tight = ctx.w < 400.0;
+    let pad = if tight { 6.0 } else { 16.0 };
+    // The current session may be paused while another app is playing.
+    let track = st.track.as_ref();
+    let primary = track.is_some_and(|t| t.playing);
+    let other = crate::player::alternate(st);
+    let expanded = transport_open(st, ctx);
+    // Layout may have withheld the extension to avoid displacing another island.
+    // Measuring uses a Flow without a painter, so this extra pass cannot recurse.
+    let inline = expanded && f.ui.as_ref().is_some_and(|ui|
+        ui.p.area().w + 1.0 < size(st, f.sh, ctx, Island::Status).0);
+    // Pausing must not remove the Play button from under the cursor.
+    let weather = crate::player::weather_enabled(st) && !expanded && !primary && other.is_none();
+    let show_media = weather || expanded || !st.cfg.islands.auto_hide_media || primary || other.is_some();
+    let event = st.status_event();
+    let temporary = event != Pill::Idle;
+    let mut items: Vec<_> = st.cfg.islands.visible_controls().filter(|item| *item != Media || show_media || temporary).collect();
+    if temporary && !items.contains(&Media) { items.insert(0, Media); }
+    let mut items = items.into_iter().peekable();
+    let icons = &st.cfg.islands;
+    let system_ink = if c.dark { Color::WHITE } else { c.text };
+    let sensors = [
+        (icons.privacy && icons.microphone, &st.in_use.microphone, g::MIC, system_ink, tr("Microphone"), "ms-settings:privacy-microphone"),
+        (icons.privacy && icons.camera, &st.in_use.camera, g::CAMERA, system_ink, tr("Camera"), "ms-settings:privacy-webcam"),
+        (icons.location, &st.in_use.location, '\u{E81D}', system_ink, tr("Location"), "ms-settings:privacy-location"),
+    ];
+    let active = sensors.iter().any(|s| s.0 && !s.1.is_empty());
+    use smooth_core::config::Bell;
+    let pending = !st.badges.is_empty();
+    let bell = icons.bell == Bell::Always || icons.bell == Bell::Pending && pending;
+    let battery = st.battery.filter(|_| icons.battery);
+    let language = icons.input_language && !st.input_language.is_empty();
+    if items.peek().is_none() && !active && !bell && battery.is_none() && !language && icons.desktop_width == 0 { return; }
+    // Match the top and bottom inset at the rounded leading edge.
+    const MEDIA_HEIGHT: f32 = 40.0;
+    f.gap(if items.peek() == Some(&Media) { (f.h - MEDIA_HEIGHT) / 2.0 } else { pad });
+    let has_tray = st.cfg.islands.visible_controls().any(|item| item == Tray);
+    let mut indicators = active;
+    let privacy = |f: &mut Flow| {
+        for &(enabled, apps, glyph, color, label, uri) in &sensors {
+            if !enabled || apps.is_empty() { continue; }
+            f.add(24.0, |ui, r| {
+                ui.p.icon(glyph, r, 14.0, color);
+                let names = apps.iter().map(|id| st.app_name(id)).collect::<Vec<_>>().join(", ");
+                let spot = ui.spot(r.center(24.0, 32.0), label, 12.0, Act::Url(uri.into()));
+                spot.tip = Some(format!("{label} · {names}"));
+                spot.detail = names;
+            });
+        }
+    };
+    for item in items {
+        if indicators && !has_tray && item != Media { privacy(f); indicators = false; }
+        match item {
+            Media => {
+                if expanded && !inline {
+                    f.add(TRANSPORT, |ui, r| {
+                        let outer = rect(r.x, r.cy()-20.0, r.w + media_width, MEDIA_HEIGHT);
+                        ui.p.stroke(outer, 20.0, 1.0, c.text.alpha(0.23));
+                        transport(ui, r, other);
+                    });
+                }
+                f.add(media_width, |ui, r| {
+                    let q = r.center(r.w, MEDIA_HEIGHT);
+                    let extra = if expanded && !inline { TRANSPORT } else { 0.0 };
+                    ui.out.capsule = Some(rect(q.x - extra, q.y, q.w + extra, q.h));
+                    if expanded && !inline {
+                        ui.p.clip(rect(q.x-1.0, q.y-1.0, 22.0, q.h+2.0));
+                        ui.p.stroke(q, 20.0, 1.0, c.text.alpha(0.23));
+                        ui.p.unclip();
+                    } else {
+                        ui.p.stroke(q, 20.0, 1.0, c.text.alpha(0.23));
+                    }
+                    if inline && !compact {
+                        ui.spot(q, tr("Music"), 20.0, Act::Toggle(What::Home)).player = true;
+                        transport(ui, q.center(TRANSPORT, MEDIA_HEIGHT), other);
+                        return;
+                    }
+                    if temporary {
+                        transient(ui, st, q, compact, &event);
+                        if let Some(s) = ui.out.spots.last_mut() { s.player = expanded; }
+                        return;
+                    }
+                    if weather {
+                        let (title, line) = crate::player::weather_caption(st);
+                        let data = st.weather.as_ref().filter(|_| st.cfg.weather.town.is_some());
+                        let glyph = data.map_or("🌤️", |w| sky_glyph(w.sky, w.day));
+                        let icon = if compact { q } else { rect(q.x+6.0, q.y, 36.0, q.h) };
+                        ui.center(glyph, icon, 22.0, 400, c.text);
+                        if !compact { caption(ui, q, &title, &line, false); }
+                        let action = if data.is_some() { Act::Toggle(What::Weather) } else { Act::Open(What::Settings(Page::Feeds)) };
+                        let spot = ui.spot(q, &title, 20.0, action);
+                        let city = st.cfg.weather.town.as_ref().map_or(tr("Weather"), |t| t.name.as_str());
+                        spot.detail = format!("{city} · {line}");
+                        spot.tip = Some(format!("{city} · {title} · {line}"));
+                        return;
+                    }
+                    let playing = primary || other.is_some();
+                    let alternate = other.map(|p| st.app_name(&p.app));
+                    let title = alternate.as_deref().unwrap_or_else(|| track.map_or("No media", |t| t.title.as_str()));
+                    let line = track.filter(|t| t.playing && !t.artist.is_empty())
+                        .map_or(if playing { "Playing" } else { "Paused" }, |t| t.artist.as_str());
+                    let cover = rect(q.x + if compact { 4.0 } else { 11.0 }, q.cy()-14.0, 28.0, 28.0);
+                    if let Some((_, b, _)) = st.cover.as_ref().filter(|_| other.is_none()) {
+                        ui.p.image(b, cover, 8.0, 1.0);
+                    } else {
+                        ui.p.fill(cover, 8.0, smooth_core::color::rgb(0x507ee5));
+                        ui.p.stroke(cover, 8.0, 1.0, Color::WHITE.alpha(0.23));
+                    }
+                    if compact {
+                        ui.p.icon(if playing { g::PAUSE } else { g::PLAY }, cover, 13.0, Color::WHITE);
+                    } else if playing && icons.sound_wave && q.w >= 160.0 {
+                        ui.out.wave = Some((rect(q.right()-36.0, q.cy()-9.0, 24.0, 18.0), c.text));
+                        caption(ui, rect(q.x, q.y, q.w-30.0, q.h), title, line, primary);
+                    } else {
+                        caption(ui, q, title, line, primary);
+                    }
+                    use smooth_platform::media::{Button, Cmd};
+                    let act = match other {
+                        Some(p) if p.can_play_pause => Act::Media(Cmd::Preview(p.key, Button::Pause)),
+                        None if track.is_some() => Act::Media(Cmd::Toggle),
+                        _ => Act::Toggle(What::Home),
+                    };
+                    let mut body = q;
+                    if track.is_some() && other.is_none() {
+                        let art = body.cut_left(if compact { q.w } else { 44.0 });
+                        let cover = ui.spot(art, tr("Music"), 16.0, Act::Toggle(What::NowPlaying));
+                        cover.player = true;
+                        cover.detail = title.to_owned();
+                        if compact { return; }
+                    }
+                    let s = ui.spot(body, title, 20.0, act);
+                    s.player = track.is_some() || other.is_some();
+                    s.detail = line.to_owned();
+                });
+                if !compact { f.gap(8.0); }
+            }
+            Tray => {
+                if !compact { tray(f, st, ctx); }
+                f.add(30.0, |ui, r| {
+                    let act = if st.cfg.general.replace_taskbar { Act::Toggle(What::Quick(Quick::Main)) } else { Act::NativeTray };
+                    let arrow = if st.quick_monitor == Some(ctx.monitor) { g::DOWN } else { g::UP };
+                    ui.p.icon(arrow, r, 13.0, system_ink);
+                    ui.spot(r.center(30.0, 34.0), tr("In the background"), 14.0, act).alt = Act::Open(What::Menu(Menu::Bar));
+                });
+                if indicators { privacy(f); indicators = false; }
+            }
+            Network | Volume => f.add(30.0, |ui, r| {
+                let network = item == Network;
+                let glyph = if network { net_glyph(st) } else { volume_glyph(st) };
+                ui.p.icon(glyph, r, 16.0, system_ink);
+                let act = Act::Toggle(What::Quick(Quick::Main));
+                let s = ui.spot(r.center(30.0, 34.0), if network { tr("Network") } else { tr("Volume") }, 14.0, act);
+                s.detail = if network { st.net.name.clone() } else { percent(st.sound.volume) };
+                s.alt = Act::Open(What::Menu(Menu::Bar));
+            }),
+            Clock => f.add(if tight { 62.0 } else { 72.0 }, |ui, r| {
+                let day = Date::of(st.now);
+                let time = st.clock(minutes(st.now));
+                let date = format!("{:02}/{:02}/{:04}", day.d, day.m, day.y);
+                let x = r.x + if tight { 0.0 } else { 4.0 };
+                let w = r.right() - x;
+                let size = if tight { 10.0 } else { 11.0 };
+                ui.p.text(&time, rect(x, 9.0, w, 15.0), Ui::style(size, 600, c.text, Align::Right));
+                ui.p.text(&date, rect(x, 24.0, w, 15.0), Ui::style(size, 500, c.text, Align::Right));
+                let calendar = st.cfg.islands.calendar;
+                let action = if calendar { Act::Toggle(What::Calendar) } else { Act::NativeCalendar };
+                ui.spot(r.center(r.w, 36.0), &format!("{date} {time}"), 16.0, action).alt =
+                    if calendar { Act::NativeCalendar } else { Act::Open(What::Menu(Menu::Bar)) };
+            }),
+        }
+    }
+    if indicators { privacy(f); }
+    if let Some(b) = battery {
+        f.add(30.0, |ui, r| {
+            let ink = if icons.battery_mono { c.text } else if b.plugged { c.good }
+                else if b.percent <= 10 { c.bad } else if b.saver { c.warn } else { c.text };
+            ui.p.icon(battery_glyph(&b), r, 17.0, ink);
+            let s = ui.spot(r.center(30.0, 34.0), tr("Battery"), 14.0, Act::Toggle(What::Quick(Quick::Main)));
+            s.detail = format!("{}%", b.percent);
+            s.tip = Some(format!("{} {}%", tr("Battery"), b.percent));
+        });
+    }
+    if language {
+        f.add(36.0, |ui, r| {
+            ui.center(&st.input_language, r, 11.0, 600, c.text);
+            ui.spot(r.center(36.0, 34.0), tr("Input language"), 14.0, Act::Url("ms-settings:regionlanguage".into())).detail = st.input_language.clone();
+        });
+    }
+    if bell {
+        f.add(30.0, |ui, r| {
+            ui.p.icon(g::BELL, r, 15.0, c.text);
+            if pending { ui.p.circle(r.cx()+6.0, r.cy()-6.0, 3.0, c.accent); }
+            let action = if icons.calendar && st.cfg.home.notifications { Act::Toggle(What::Calendar) } else { Act::NativeCalendar };
+            let spot = ui.spot(r.center(30.0, 34.0), tr("Notifications"), 14.0, action);
+            spot.alt = Act::NativeCalendar;
+            spot.tip = Some(tr("Notifications").into());
+        });
+    }
+    if icons.desktop_width != 0 {
+        let w = f32::from(icons.desktop_width.clamp(4, 64));
+        f.add(w, |ui, r| {
+            ui.p.fill(rect(r.cx()-0.75, r.cy()-10.0, 1.5, 20.0), 0.75, c.dim);
+            ui.spot(r.center(w, 36.0), tr("Show desktop"), 6.0, Act::ShowDesktop).tip = Some(tr("Show desktop").into());
+        });
+    }
+    f.gap(pad);
+}
+
+pub(super) fn badge(f: smooth_core::config::Finish, icon: Rect, count: u8) -> Option<(Rect, Drawn)> {
+    let size = match f.badge_style { 0 => 15.0, 1 => 9.0, _ => return None };
+    let x = if f.badge_left { icon.x } else { icon.right() };
+    let r = rect(x - size * 0.5, (icon.y - size * 0.5).max(1.0), size, size);
+    Some((r, if f.badge_style == 0 { Drawn::Badge(count) } else { Drawn::Dot(smooth_core::color::rgb(0xff5359)) }))
+}
+
+pub(super) fn indicator(f: smooth_core::config::Finish, active: bool) -> f32 {
+    match f.indicator {
+        1 => 4.0,
+        2 => if active { 22.0 } else { 12.0 },
+        3 => 0.0,
+        _ => if active { 10.0 } else { 5.0 },
+    }
+}
+
+fn apps(f: &mut Flow, st: &State, ctx: Ctx) {
+    let finish = st.finish(ctx.monitor);
+    let c = f.c;
+    let split = st.cfg.islands.enabled;
     let icon = st.cfg.bar.icon_size;
-    f.gap(5.0);
+    let pad = if split { padding(ctx.w) } else { 5.0 };
+    f.gap(pad);
     let start = |f: &mut Flow| {
-        f.add(SLOT, |ui, r| {
+        f.add(slot(st, ctx.monitor), |ui, r| {
             let a = r.center(36.0, 32.0);
-            ui.out.sprites.push(Sprite { key: START.into(), r: a.center(icon, icon), draw: Drawn::Mark, magnify: true });
-            let s = ui.spot(a, tr("Start"), 11.0, Act::Toggle(What::Start));
+            ui.out.sprites.push(Sprite { key: START.into(), r: a.center(icon, icon), draw: if split { Drawn::Windows } else { Drawn::Mark }, magnify: true });
+            let s = ui.spot(a, tr("Start"), 11.0, if split { Act::NativeStart } else { Act::Toggle(What::Start) });
             s.alt = Act::Open(What::Menu(Menu::Power));
             s.glow = None;
             s.pic = Some(START.into());
         });
     };
-    let show_start = st.permanent.active || st.cfg.general.win_key;
+    let show_start = split || st.permanent.active || st.cfg.general.win_key;
     if show_start && st.cfg.bar.start_on_left { start(f); }
+    if split && st.cfg.islands.desktops {
+        f.add(slot(st, ctx.monitor), |ui, r| {
+            let a = r.center(28.0, 22.0);
+            ui.p.fill(a, 6.0, c.text.alpha(0.12));
+            ui.p.stroke(a, 6.0, 1.0, c.text.alpha(0.55));
+            ui.center(&st.desktop.0.to_string(), a, 12.0, 600, c.text);
+            let name = format!("{} · {} / {}", tr("Virtual desktops"), st.desktop.0, st.desktop.1);
+            ui.spot(r, &name, 10.0, Act::TaskView).tip = Some(name.clone());
+        });
+    }
     let tasks = st.tasks_on(ctx.monitor);
     let n = tasks.len().min(ctx.apps);
     for t in &tasks[..n] {
-        f.add(SLOT, |ui, r| {
+        f.add(slot(st, ctx.monitor), |ui, r| {
             let name = st.app_name(&t.id);
             let on = t.windows.contains(&st.active);
             let alert = st.alert(t);
@@ -466,8 +827,13 @@ fn apps(f: &mut Flow, st: &State, ctx: Ctx) {
                 None => Drawn::Letter(name),
             };
             ui.out.sprites.push(Sprite { key: t.id.clone(), r: icon, draw, magnify: true });
-            if !t.windows.is_empty() {
-                let w = if on {
+            if let Some((r, draw)) = st.badges.get(&t.id).and_then(|&count| badge(finish, icon, count)) {
+                ui.out.sprites.push(Sprite { key: format!("badge:{}", t.id), r, draw, magnify: false });
+            }
+            if !t.windows.is_empty() && (!split || finish.indicator != 3) {
+                let w = if split {
+                    indicator(finish, on)
+                } else if on {
                     16.0
                 } else if t.windows.len() > 1 {
                     9.0
@@ -481,12 +847,12 @@ fn apps(f: &mut Flow, st: &State, ctx: Ctx) {
                 } else {
                     c.faint
                 };
-                ui.out.sprites.push(Sprite { key: format!("dot:{}", t.id), r: rect(r.cx() - w / 2.0, r.bottom() - 6.0, w, 3.4), draw: Drawn::Dot(col), magnify: false });
+                ui.out.sprites.push(Sprite { key: format!("dot:{}", t.id), r: rect(r.cx() - w / 2.0, r.bottom() - if split { 9.0 } else { 6.0 }, w, 3.4), draw: Drawn::Dot(col), magnify: false });
             }
         });
     }
     if n < tasks.len() {
-        f.add(SLOT, |ui, r| {
+        f.add(slot(st, ctx.monitor), |ui, r| {
             let alert = tasks[n..].iter().any(|t| st.alert(t));
             ui.p.icon(g::MORE, r, 16.0, if alert { c.warn } else { c.dim });
             let s = ui.spot(r.center(36.0, 32.0), tr("More apps"), 11.0, Act::Toggle(What::Widget(Island::Apps)));
@@ -494,7 +860,7 @@ fn apps(f: &mut Flow, st: &State, ctx: Ctx) {
         });
     }
     if show_start && !st.cfg.bar.start_on_left { start(f); }
-    f.gap(5.0);
+    f.gap(pad);
 }
 
 /// What an agent is up to.

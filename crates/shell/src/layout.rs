@@ -3,7 +3,7 @@ use crate::state::State;
 use crate::ui::Ctx;
 use crate::views::bar;
 use smooth_compose::painter::Shared;
-use smooth_core::config::{Edge, Island};
+use smooth_core::config::{Anchor, Edge, Island};
 use smooth_core::layout::{fit_apps, grow, row, Item, Placed};
 use smooth_core::{rect, Rect};
 use std::cmp::Ordering;
@@ -11,7 +11,7 @@ use std::cmp::Ordering;
 pub const GAP: f32 = 8.0;
 pub const MARGIN: f32 = 8.0;
 pub fn bar_depth(st: &State) -> f32 {
-    bar::PILL_H + f32::from(st.cfg.bar.edge_gap)
+    (if st.cfg.islands.enabled { 52.0 } else { bar::PILL_H }) + f32::from(st.cfg.bar.edge_gap)
 }
 
 /// The full strip that maximised windows leave clear.
@@ -22,6 +22,9 @@ pub fn reserved_depth(st: &State) -> f32 {
 /// Places in units of the interface, on a screen of `w`×`h` such units. Fills in `ctx.apps`.
 /// `grown`: an island that has turned into a panel of that size; the others make room for it.
 pub fn islands(st: &State, sh: &Shared, ctx: &mut Ctx, grown: Option<(Island, (f32, f32))>) -> Vec<(Island, Rect)> {
+    if st.cfg.islands.enabled {
+        return split(st, sh, ctx);
+    }
     let order = &st.cfg.bar.order;
     let mid = order.iter().position(|i| *i == Island::Pill).unwrap_or(0);
     let mut items: Vec<_> = order.iter().map(|i| Item { kind: *i, w: if *i == Island::Apps { 0.0 } else { bar::size(st, sh, *ctx, *i).0 } }).collect();
@@ -85,15 +88,129 @@ pub fn islands(st: &State, sh: &Shared, ctx: &mut Ctx, grown: Option<(Island, (f
     placed.into_iter().map(place).collect()
 }
 
+/// Resolve anchors in screen coordinates. When requests collide, keep an edge
+/// island on its edge and move the centered one only as far as necessary.
+pub(crate) fn anchored(a: Anchor, b: Anchor, aw: f32, bw: f32, w: f32, left: f32, right: f32) -> (f32, f32) {
+    if a > b {
+        let (bx, ax) = anchored(b, a, bw, aw, w, left, right);
+        return (ax, bx);
+    }
+    let end = w - right;
+    let both = aw + GAP + bw;
+    if a == b {
+        let x = match a {
+            Anchor::Left => left,
+            Anchor::Center => ((w - both) / 2.0).min(end - both).max(left),
+            Anchor::Right => end - both,
+        };
+        return (x, x + aw + GAP);
+    }
+    let ax = if a == Anchor::Center { ((w - aw) / 2.0).min(end - both).max(left) } else { left };
+    let bx = if b == Anchor::Center { ((w - bw) / 2.0).max(ax + aw + GAP).min(end - bw) } else { end - bw };
+    (ax, bx)
+}
+
+/// Match the two end caps independently. Spend spare space on margins last.
+fn split(st: &State, sh: &Shared, ctx: &mut Ctx) -> Vec<(Island, Rect)> {
+    let cfg = &st.cfg.islands;
+    let [apps_anchor,status_anchor] = cfg.positions(st.display_names.get(&ctx.monitor));
+    let [left, right] = st.display_names.get(&ctx.monitor)
+        .and_then(|name| cfg.monitors.get(name)).copied().unwrap_or([cfg.left, cfg.right]);
+    let slot = bar::slot(st, ctx.monitor);
+    let n = st.tasks_on(ctx.monitor).len();
+    // Fit and position both islands at rest. Hover must never change the
+    // overflow threshold, saved margins or the position of a running app.
+    let (measured, rh) = bar::size(st, sh, *ctx, Island::Status);
+    let open = bar::transport_open(st, *ctx);
+    let status = if open { measured - bar::TRANSPORT } else { measured };
+    let pad = bar::padding(ctx.w) * 2.0 + slot * if cfg.desktops { 2.0 } else { 1.0 };
+    let separation = if status > 0.0 { GAP } else { 0.0 };
+    // Margins must give way before they force apps into the overflow menu.
+    let available = (ctx.w - status - pad - separation).max(0.0);
+    let spare = (available - n as f32 * slot).max(20.0).min((available - slot).max(0.0));
+    // A previous drag may have left an inset on the now unused edge.
+    let left = if [apps_anchor, status_anchor].contains(&Anchor::Left) { left } else { cfg.left };
+    let right = if [apps_anchor, status_anchor].contains(&Anchor::Right) { right } else { cfg.right };
+    let total = f32::from(left) + f32::from(right);
+    let ratio = (spare / total.max(1.0)).min(1.0);
+    let (mut l, mut r) = ((left as f32 * ratio).floor(), (right as f32 * ratio).floor());
+    if apps_anchor == Anchor::Center && status > 0.0 {
+        let limit = ((ctx.w - pad - n as f32 * slot) / 2.0 - status - separation).floor();
+        match status_anchor {
+            Anchor::Left => l = l.min(limit.max(cfg.left as f32)),
+            Anchor::Right => r = r.min(limit.max(cfg.right as f32)),
+            Anchor::Center => {}
+        }
+    }
+    let room = ctx.w - l - r - status - separation;
+    // Keep the app strip centered by using its existing overflow menu. On very
+    // narrow screens retain four useful slots before allowing a lateral shift.
+    let room = if status > 0.0 && apps_anchor == Anchor::Center && status_anchor != Anchor::Center {
+        let occupied = if status_anchor == Anchor::Right { r } else { l };
+        let centered = ctx.w - 2.0 * (occupied + status + GAP);
+        room.min(centered.max(pad + 4.0 * slot))
+    } else {
+        room
+    };
+    ctx.apps = fit_apps(n, slot, pad, room);
+    let (apps, lh) = bar::size(st, sh, *ctx, Island::Apps);
+    let (ax, bx) = anchored(apps_anchor, status_anchor, apps, status, ctx.w, l, r);
+    let gap = f32::from(st.cfg.bar.edge_gap);
+    let y = |h| if st.cfg.bar.edge == Edge::Bottom { ctx.h - gap - h } else { gap };
+    if status == 0.0 {
+        let end = ctx.w - r - apps;
+        let x = match apps_anchor {
+            Anchor::Left => l,
+            Anchor::Center => ((ctx.w - apps) / 2.0).min(end).max(l),
+            Anchor::Right => end,
+        };
+        return vec![(Island::Apps, rect(x, y(lh), apps, lh))];
+    }
+    let limit = if ax < bx { ax + apps + GAP } else { 0.0 };
+    let first = cfg.visible_controls().next() == Some(smooth_core::config::Control::Media);
+    let extra = if open && first && bx - limit >= bar::TRANSPORT { bar::TRANSPORT } else { 0.0 };
+    vec![
+        (Island::Apps, rect(ax, y(lh), apps, lh)),
+        (Island::Status, rect(bx - extra, y(rh), status + extra, rh)),
+    ]
+}
+
 /// Keep the whole row clear, even when a notification makes the pill taller.
 pub fn popover(st: &State, ctx: Ctx, from: Rect, size: (f32, f32)) -> Rect {
     let gap = if st.cfg.bar.magnify { 16.0 } else { 10.0 };
-    let inset = f32::from(st.cfg.bar.edge_gap) + bar::pill_height(st) + gap;
+    let inset = if st.cfg.islands.enabled { bar_depth(st) } else { f32::from(st.cfg.bar.edge_gap) + bar::pill_height(st) } + gap;
     let w = size.0.min((ctx.w - 2.0 * MARGIN).max(1.0));
     let h = size.1.min((ctx.h - inset - MARGIN).max(1.0));
     let x = (from.cx() - w / 2.0).clamp(MARGIN, (ctx.w - w - MARGIN).max(MARGIN));
     let y = if st.cfg.bar.edge == Edge::Bottom { ctx.h - inset - h } else { inset };
     rect(x, y, w, h)
+}
+
+pub fn banner_rect(st: &State, ctx: Ctx, status: Option<Rect>, index: usize) -> Option<Rect> {
+    let (w,h) = crate::views::home::banner_size(ctx);
+    let end = (ctx.w - w - MARGIN).max(MARGIN);
+    let x = status.map_or(end, |r| (r.right() - w).clamp(MARGIN, end));
+    let inset = bar_depth(st) + 10.0 + index as f32 * (h + GAP);
+    let y = if st.cfg.bar.edge == Edge::Bottom { ctx.h - inset - h } else { inset };
+    (y >= MARGIN && y + h <= ctx.h - MARGIN).then_some(rect(x, y, w, h))
+}
+
+/// One shared anchor, two independently clipped surfaces. Reserve room for at
+/// least one notification on short displays, then scroll the calendar if needed.
+pub fn center_stack(st: &State, ctx: Ctx, from: Rect) -> (Rect, Option<Rect>) {
+    use crate::views::home;
+    let (w, calendar) = home::calendar_size(st, ctx);
+    if !st.cfg.home.notifications {
+        return (popover(st, ctx, from, (w, calendar)), None);
+    }
+    let notes = home::notifications_size(st, ctx).1;
+    let bounds = popover(st, ctx, from, (w, calendar + GAP + notes));
+    let available = bounds.h - GAP;
+    let min_notes = notes.min(156.0).min(available * 0.5);
+    let h = calendar.min(available - min_notes);
+    let lower = rect(bounds.x, bounds.bottom() - h, bounds.w, h);
+    let upper = rect(bounds.x, bounds.y, bounds.w, available - h);
+    (lower, Some(upper))
 }
 
 /// A panel of size `s` that floats next to `from`, away from the edge.
@@ -135,6 +252,125 @@ mod tests {
     fn shared() -> Shared {
         Gfx::fonts().unwrap()
     }
+    #[test]
+    fn center_keeps_history_above_agenda_and_off_the_bar() {
+        let (mut ctx, mut st) = screen(800.0, 600.0);
+        st.cfg.desktop_profile(false);
+        st.month = true;
+        let from = rect(760.0, 0.0, 40.0, 48.0);
+        for edge in [Edge::Top, Edge::Bottom] {
+            st.cfg.bar.edge = edge;
+            for h in [420.0, 600.0, 720.0, 1080.0] {
+                ctx.h = h;
+                let (cal, notes) = center_stack(&st, ctx, from);
+                let n = notes.unwrap();
+                assert_eq!((n.x,n.w), (cal.x,cal.w));
+                assert_eq!(n.bottom() + GAP, cal.y);
+                assert!(n.y >= MARGIN && cal.bottom() <= h - MARGIN && cal.right() <= ctx.w - MARGIN);
+                assert!(n.h >= 100.0 && cal.h > 0.0);
+                if edge == Edge::Bottom { assert!(cal.bottom() < h - bar_depth(&st)); }
+                else { assert!(n.y > bar_depth(&st)); }
+            }
+        }
+        st.cfg.home.notifications = false;
+        assert!(center_stack(&st, ctx, from).1.is_none());
+    }
+
+    #[test]
+    fn anchors_never_overlap_and_center_on_the_monitor() {
+        use Anchor::*;
+        for w in [808.0, 1215.0, 1920.0] {
+            for a in [Left, Center, Right] {
+                for b in [Left, Center, Right] {
+                    let (x, y) = anchored(a, b, 430.0, 350.0, w, 12.0, 8.0);
+                    assert!(x >= 12.0 && y >= 12.0 && x + 430.0 <= w - 8.0 && y + 350.0 <= w - 8.0);
+                    assert!(x + 430.0 + GAP <= y || y + 350.0 + GAP <= x);
+                    if a == Center && b == Right && w >= 1215.0 { assert_eq!(x + 215.0, w / 2.0); }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn old_drag_margins_cannot_collapse_the_app_strip() {
+        let sh = shared();
+        let (mut ctx, mut st) = screen(1920.0, 1080.0);
+        st.cfg = smooth_core::config::Config::desktop_defaults();
+        st.cfg.desktop_profile(false);
+        st.tasks.resize(9, Default::default());
+        st.display_names.insert(0, "main".into());
+        st.cfg.islands.monitors.insert("main".into(), [869, 584]);
+        st.cfg.islands.apps_anchor = Anchor::Left;
+        let row = islands(&st, &sh, &mut ctx, None);
+        assert_eq!(ctx.apps, 9);
+        assert!(row[0].1.right() + GAP <= row[1].1.x);
+        st.cfg.islands.apps_anchor = Anchor::Center;
+        st.cfg.islands.monitors.insert("main".into(), [869, 584]);
+        let row = islands(&st, &sh, &mut ctx, None);
+        assert_eq!(row[0].1.cx(), 960.0);
+        assert_eq!(ctx.apps, 9);
+    }
+
+    #[test]
+    fn mixed_dpi_monitors_keep_independent_margins_and_clearance() {
+        let sh = shared();
+        let (mut ctx, mut st) = screen(1920.0, 1080.0);
+        st.cfg = smooth_core::config::Config::desktop_defaults();
+        st.cfg.desktop_profile(false);
+        st.cfg.islands.desktops = true;
+        st.cfg.islands.apps_anchor = Anchor::Left;
+        st.tasks.resize(5, Default::default());
+        for (id, width, height, dpi, margin) in [(1, 1920., 1080., 1., 12), (2, 2560., 1440., 1.25, 32), (3, 2160., 3840., 1.5, 44), (4, 3840., 2160., 2., 58)] {
+            st.display_names.insert(id, id.to_string());
+            st.cfg.islands.monitors.insert(id.to_string(), [margin, 10]);
+            ctx.monitor = id;
+            ctx.w = width / dpi;
+            ctx.h = height / dpi;
+            let row = islands(&st, &sh, &mut ctx, None);
+            assert_eq!(row[0].1.x, margin as f32);
+            assert!(row[0].1.right() + GAP <= row[1].1.x);
+            assert!(row.iter().all(|(_, r)| r.bottom() * dpi <= height && r.right() * dpi <= width));
+        }
+    }
+
+    #[test]
+    fn split_scales_and_preserves_space_for_overflow() {
+        let sh = shared();
+        let (mut ctx, mut st) = screen(1215.0, 800.0);
+        st.cfg = smooth_core::config::Config::desktop_defaults();
+        st.cfg.desktop_profile(true);
+        st.tasks = (0..9).map(|i| smooth_core::tasks::Task { id: i.to_string(), ..Default::default() }).collect();
+        let row = islands(&st, &sh, &mut ctx, None);
+        assert_eq!(row[0], (Island::Apps, rect(360.5, 745.0, 494.0, 52.0)));
+        assert_eq!(row[1].1.right(), 1207.0);
+        let nine = st.tasks.clone();
+        st.tasks.resize(90, Default::default());
+        let overflowing = islands(&st, &sh, &mut ctx, None);
+        assert_eq!(overflowing[0].1.cx(), ctx.w / 2.0);
+        assert_eq!(ctx.apps, 9); // Nine visible apps plus the overflow button now fit.
+        assert!(overflowing[0].1.right() + GAP <= overflowing[1].1.x);
+        st.tasks = nine;
+        st.cfg.islands.apps_anchor = Anchor::Left;
+        st.display_names.insert(0, "other".into());
+        st.cfg.islands.monitors.insert("other".into(), [44, 29]);
+        let row = islands(&st, &sh, &mut ctx, None);
+        assert_eq!((row[0].1.x, row[1].1.right()), (44.0, 1186.0));
+        st.tasks.resize(90, Default::default());
+        for dpi in [1.0, 1.25, 1.5, 2.0] {
+            for width in [640.0, 1080.0, 1366.0, 1920.0, 3840.0] {
+                for edge in [Edge::Top, Edge::Bottom] {
+                    ctx.w = width / dpi;
+                    st.cfg.bar.edge = edge;
+                    let row = islands(&st, &sh, &mut ctx, None);
+                    assert_eq!(row.len(), 2);
+                    assert!(row[0].1.right() + GAP <= row[1].1.x, "{row:?} at {}", ctx.w);
+                    assert!(row.iter().all(|(_, r)| r.x >= 0.0 && r.right() <= ctx.w && r.y >= 0.0 && r.bottom() <= ctx.h));
+                    assert!(ctx.apps < st.tasks.len());
+                }
+            }
+        }
+    }
+
     #[test]
     fn tray_only_takes_space_for_visible_pins() {
         let sh = shared();

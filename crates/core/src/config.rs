@@ -114,6 +114,7 @@ impl Island {
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Config {
+    pub islands: Islands,
     pub general: General,
     pub look: Look,
     pub bar: Bar,
@@ -165,6 +166,7 @@ pub struct Look {
     pub tint: f32,
     /// `#rrggbb`; empty follows the wallpaper.
     pub accent: String,
+    pub quick_style: u8,
     pub font: String,
     pub style: MotionStyle,
     pub speed: MotionSpeed,
@@ -283,6 +285,248 @@ pub struct Feeds {
     pub clipboard: bool,
 }
 
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Control { Media, Tray, Network, Volume, Clock }
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Bell { #[default] Hidden, Pending, Always }
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum NotificationStyle { Windows, Smooth, #[default] Island, Both }
+
+impl NotificationStyle {
+    pub fn floating(self) -> bool { matches!(self, Self::Smooth | Self::Both) }
+    pub fn island(self) -> bool { matches!(self, Self::Island | Self::Both) }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Anchor { Left, Center, Right }
+
+/// Only presentation values belong here. Portable profiles never contain
+/// notification preferences, locations, app identifiers or system settings.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Finish {
+    pub gap: u8,
+    pub radius: u8,
+    pub status_radius: Option<u8>,
+    pub blur: u8,
+    pub shadows: bool,
+    pub shadow_level: u8,
+    pub shadow_rgb: u32,
+    pub apps_rgb: Option<u32>,
+    pub status_rgb: Option<u32>,
+    pub opacity: Option<u8>,
+    pub indicator: u8,
+    pub badge_style: u8,
+    pub badge_left: bool,
+    pub scroll_rate: u8,
+}
+
+impl Default for Finish {
+    fn default() -> Self {
+        Self { gap: 20, radius: 26, status_radius: None, blur: 0, shadows: false,
+            shadow_level: 45, shadow_rgb: 0, apps_rgb: None, status_rgb: None, opacity: None,
+            indicator: 0, badge_style: 0, badge_left: false, scroll_rate: 32 }
+    }
+}
+
+impl Finish {
+    pub fn bounded(mut self) -> Self {
+        self.gap = self.gap.min(36);
+        self.radius = self.radius.min(26);
+        self.status_radius = self.status_radius.map(|v| v.min(24));
+        self.blur = self.blur.min(24);
+        self.opacity = self.opacity.map(|v| v.clamp(30,95));
+        self.shadow_level = self.shadow_level.min(100);
+        self.indicator = self.indicator.min(3);
+        self.badge_style = self.badge_style.min(2);
+        self.scroll_rate = self.scroll_rate.clamp(16,64);
+        self
+    }
+    pub fn corner(self, status: bool) -> f32 {
+        if status { self.status_radius.unwrap_or(self.radius).min(24) as f32 } else { self.radius as f32 }
+    }
+    pub fn palette(self, mut p: crate::color::Palette, status: bool) -> crate::color::Palette {
+        if let Some(opacity) = self.opacity {
+            p.tint = crate::color::Palette::new(p.dark, p.accent, opacity as f32 / 100.0).tint;
+        }
+        if let Some(rgb) = if status { self.status_rgb } else { self.apps_rgb } {
+            let tint = crate::color::rgb(rgb);
+            let colour = |c: Color| c.mix(tint, if p.dark { 0.45 } else { 0.24 }).alpha(c.a);
+            p.tint = (colour(p.tint.0), colour(p.tint.1));
+            p.solid = colour(p.solid);
+        }
+        p
+    }
+    pub fn preset(index: usize) -> Self {
+        match index {
+            1 => Self { blur: 12, apps_rgb: Some(0x176b78), status_rgb: Some(0x176b78), opacity: Some(48),
+                shadows: true, shadow_level: 32, shadow_rgb: 0x082734, ..Self::default() },
+            2 => Self { radius: 12, status_radius: Some(12), blur: 6, opacity: Some(78), gap: 15,
+                indicator: 2, badge_style: 1, shadows: true, ..Self::default() },
+            3 => Self { radius: 20, blur: 18, apps_rgb: Some(0x6945aa), status_rgb: Some(0x305695),
+                opacity: Some(65), shadows: true, shadow_level: 64, shadow_rgb: 0x311f58, ..Self::default() },
+            _ => Self::default(),
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Islands {
+    pub apps_anchor: Anchor,
+    pub status_anchor: Anchor,
+    /// Separate from the effective general flag, which old trial builds always saved as false.
+    pub hide_windows: bool,
+    pub enabled: bool,
+    pub left: u16,
+    pub right: u16,
+    #[serde(flatten)]
+    pub finish: Finish,
+    pub finishes: BTreeMap<String, Finish>,
+    pub anchors: BTreeMap<String, [Anchor; 2]>,
+    /// Full order, including hidden entries. Only an explicit move changes it.
+    pub controls: Vec<Control>,
+    pub hidden_controls: Vec<Control>,
+    pub auto_hide_media: bool,
+    pub idle_weather: bool,
+    pub sound_wave: bool,
+    pub dynamic: bool,
+    pub island_priority: u8,
+    pub desktops: bool,
+    pub preview_size: u8,
+    pub preview_delay: u16,
+    pub launcher: String,
+    pub notification_style: NotificationStyle,
+    pub hide_native_banners: bool,
+    pub app_volume: bool,
+    pub volume_step: u8,
+    pub middle_mute: bool,
+    pub ctrl_scroll: bool,
+    pub ctrl_mute: bool,
+    pub privacy: bool,
+    pub microphone: bool,
+    pub camera: bool,
+    pub location: bool,
+    pub battery: bool,
+    pub battery_mono: bool,
+    pub input_language: bool,
+    pub bell: Bell,
+    pub desktop_width: u8,
+    pub switcher: bool,
+    pub calendar: bool,
+    pub monitors: BTreeMap<String, [u16; 2]>,
+}
+
+impl Default for Islands {
+    fn default() -> Self {
+        use Control::*;
+        Self {
+            apps_anchor: Anchor::Center, status_anchor: Anchor::Right, hide_windows: true,
+            microphone: true, camera: true, location: false, battery: false, battery_mono: false,
+            input_language: false, bell: Bell::Hidden, desktop_width: 0,
+            dynamic: true, island_priority: 0, desktops: false, preview_size: 1, preview_delay: 450, launcher: String::new(), notification_style: NotificationStyle::Island, hide_native_banners: true, privacy: true, switcher: true, calendar: true,
+            idle_weather: true, sound_wave: true,
+            app_volume: true, volume_step: 10, middle_mute: false, ctrl_scroll: false, ctrl_mute: true,
+            enabled: false, left: 12, right: 8, finish: Finish::default(), finishes: BTreeMap::new(), anchors: BTreeMap::new(),
+            controls: vec![Media, Tray, Network, Volume, Clock], hidden_controls: vec![], auto_hide_media: false, monitors: Default::default(),
+        }
+    }
+}
+
+impl Islands {
+    pub fn positions(&self, display: Option<&String>) -> [Anchor; 2] {
+        display.and_then(|name| self.anchors.get(name)).copied().unwrap_or([self.apps_anchor, self.status_anchor])
+    }
+    pub fn finish_for(&self, display: Option<&String>) -> Finish {
+        display.and_then(|name| self.finishes.get(name)).copied().unwrap_or(self.finish)
+    }
+    pub fn edit_finish(&mut self, display: Option<&String>) -> &mut Finish {
+        display.and_then(|name| self.finishes.get_mut(name)).unwrap_or(&mut self.finish)
+    }
+    pub fn visible_controls(&self) -> impl Iterator<Item = Control> + '_ {
+        self.controls.iter().copied().filter(|item| !self.hidden_controls.contains(item))
+    }
+
+    pub fn set_visible(&mut self, item: Control, visible: bool) {
+        if visible {
+            // Old builds removed hidden items, so fall back to their original slot.
+            if !self.controls.contains(&item) {
+                let defaults = Self::default().controls;
+                let rank = |x: &Control| defaults.iter().position(|d| d == x);
+                let at = self.controls.iter().position(|x| rank(x) > rank(&item)).unwrap_or(self.controls.len());
+                self.controls.insert(at, item);
+            }
+            self.hidden_controls.retain(|x| *x != item);
+        } else if self.visible_controls().count() > 1 && self.visible_controls().any(|x| x == item) {
+            self.hidden_controls.push(item);
+        }
+    }
+
+    pub fn swap_visible(&mut self, item: Control, other: Control) {
+        let index = |key| self.controls.iter().position(|&x| x == key && !self.hidden_controls.contains(&x));
+        if let (Some(a), Some(b)) = (index(item), index(other)) {
+            self.controls.swap(a, b);
+        }
+    }
+}
+
+impl Config {
+    /// Keep the optional WinRust tools linked, but leave their roles with Explorer.
+    pub fn desktop_profile(&mut self, trial: bool) {
+        let g = &mut self.general;
+        g.welcomed = true;
+        g.replace_taskbar = self.islands.hide_windows && !trial;
+        g.own_files = false;
+        g.own_tasks = false;
+        g.own_desktop = false;
+        g.win_key = false;
+        g.alt_tab = self.islands.switcher && !trial;
+        g.media_keys = false;
+        g.find_key = false;
+        g.clips_key = false;
+        g.settings_key = 0;
+        g.smooth_snip = Some(false);
+        g.updates = false;
+        self.bar.floating_panels = true;
+        self.bar.order = vec![Island::Apps, Island::Status, Island::Pill];
+        self.home.todo = false;
+        self.home.calendar = false;
+        self.home.timer = false;
+        self.home.stash = false;
+        self.feeds.clipboard = false;
+        self.alerts.in_pill = self.home.notifications && self.islands.dynamic && self.islands.notification_style.island();
+        self.alerts.codes = false;
+        self.alerts.shots = false;
+        self.islands.enabled = true;
+        let mut seen = Vec::new();
+        for &item in &self.islands.controls {
+            if !seen.contains(&item) { seen.push(item); }
+        }
+        if seen.is_empty() { seen.push(Control::Clock); }
+        self.islands.controls = seen;
+        if self.islands.visible_controls().next().is_none() {
+            self.islands.set_visible(self.islands.controls[0], true);
+        }
+    }
+
+    pub fn desktop_defaults() -> Self {
+        let mut c = Self::default();
+        c.bar.icon_size = 24.0;
+        c.bar.edge_gap = 3;
+        c.bar.start_on_left = true;
+        c.bar.magnify = false;
+        c.look.tint = 0.43;
+        c
+    }
+}
+
 impl Default for General {
     fn default() -> Self {
         Self {
@@ -314,6 +558,7 @@ impl Default for Look {
             glass: Glass::Live,
             tint: 0.62,
             accent: String::new(),
+            quick_style: 0,
             font: String::new(),
             style: MotionStyle::Springy,
             speed: MotionSpeed::Normal,
@@ -407,7 +652,14 @@ impl Config {
             }
             toml::Value::Table(good).try_into().unwrap_or_default()
         }
+        // Respect profiles that explicitly disabled animated notifications.
+        if let Some(i) = t.get_mut("islands").and_then(|v| v.as_table_mut()) {
+            if !i.contains_key("notification_style") && i.get("banners").and_then(|v| v.as_bool()) == Some(false) {
+                i.insert("notification_style".into(), toml::Value::String("windows".into()));
+            }
+        }
         let mut c = Config {
+            islands: section(&t, "islands"),
             general: section(&t, "general"),
             look: section(&t, "look"),
             bar: section(&t, "bar"),
@@ -418,6 +670,12 @@ impl Config {
             games: section(&t, "games"),
             feeds: section(&t, "feeds"),
         };
+        let legacy = t.get("islands").is_none_or(|i| i.get("notification_style").is_none() && i.get("banners").is_none());
+        if legacy && !c.alerts.in_pill {
+            c.islands.notification_style = NotificationStyle::Windows;
+        } else if !c.islands.dynamic && c.islands.notification_style == NotificationStyle::Island {
+            c.islands.notification_style = NotificationStyle::Smooth;
+        }
         c.repair();
         c
     }
@@ -426,6 +684,8 @@ impl Config {
         self.home.notifications || self.alerts.in_pill || self.alerts.codes
     }
     pub fn repair(&mut self) {
+        self.islands.finish = self.islands.finish.bounded();
+        for f in self.islands.finishes.values_mut() { *f = f.bounded(); }
         // A language this version does not have, from a newer one or a typo, follows the system.
         if crate::i18n::find(&self.general.language).is_none() {
             self.general.language = crate::i18n::AUTO.into();
@@ -441,7 +701,7 @@ impl Config {
         self.bar.work_area_gap = self.bar.work_area_gap.min(Bar::GAP_MAX);
         self.bar.edge_gap = self.bar.edge_gap.min(Bar::GAP_MAX);
         self.bar.icon_size = if self.bar.icon_size.is_finite() { self.bar.icon_size.clamp(Bar::ICON_SIZE_MIN, Bar::ICON_SIZE_MAX).round() } else { 26.0 };
-        if !matches!(self.look.accent.as_str(), "" | "windows") && Color::parse(&self.look.accent).is_none() {
+        if !matches!(self.look.accent.as_str(), "" | "windows" | "mono") && Color::parse(&self.look.accent).is_none() {
             self.look.accent.clear();
         }
         self.alerts.seconds = self.alerts.seconds.clamp(2, 60);
@@ -472,6 +732,132 @@ mod tests {
         let saved = Config::parse(&toml::to_string_pretty(&c).unwrap());
         assert!(saved.bar.middle_click_closes);
         assert!(!saved.bar.magnify);
+    }
+
+    #[test]
+    fn preview_and_old_profiles_do_not_override_the_new_default() {
+        let mut cfg = Config::parse("[general]\nreplace_taskbar = false\n[islands]\nleft = 23");
+        cfg.desktop_profile(false);
+        assert!(cfg.general.replace_taskbar);
+        assert_eq!((cfg.islands.apps_anchor, cfg.islands.status_anchor), (Anchor::Center, Anchor::Right));
+        cfg.desktop_profile(true);
+        assert!(!cfg.general.replace_taskbar && cfg.islands.hide_windows);
+        cfg.islands.hide_windows = false;
+        cfg.islands.apps_anchor = Anchor::Right;
+        let mut saved = Config::parse(&toml::to_string_pretty(&cfg).unwrap());
+        saved.desktop_profile(false);
+        assert!(!saved.general.replace_taskbar);
+        assert_eq!((saved.islands.apps_anchor, saved.islands.left), (Anchor::Right, 23));
+    }
+
+    #[test]
+    fn island_options_migrate_and_respect_trial_and_notification_preferences() {
+        let mut cfg = Config::parse("[general]\nalt_tab = false\n[alerts]\nin_pill = false");
+        cfg.desktop_profile(true);
+        assert!(!cfg.general.alt_tab && cfg.islands.switcher);
+        cfg.desktop_profile(false);
+        assert!(cfg.general.alt_tab && !cfg.alerts.in_pill && cfg.islands.calendar && cfg.islands.privacy);
+        cfg.home.notifications = false;
+        cfg.islands.switcher = false;
+        cfg.islands.calendar = false;
+        let mut saved = Config::parse(&toml::to_string_pretty(&cfg).unwrap());
+        saved.desktop_profile(false);
+        assert!(!saved.reads_notifications() && !saved.general.alt_tab && !saved.islands.calendar);
+    }
+
+    #[test]
+    fn system_icons_keep_legacy_preferences_and_round_trip() {
+        let mut cfg = Config::parse("[islands]\nprivacy = false\nhidden_controls = ['volume']");
+        cfg.desktop_profile(false);
+        assert!(!cfg.islands.privacy && !cfg.islands.battery && cfg.islands.bell == Bell::Hidden);
+        assert!(!cfg.islands.visible_controls().any(|c| c == Control::Volume));
+        cfg.islands.bell = Bell::Pending;
+        cfg.islands.desktop_width = 16;
+        cfg.islands.microphone = false;
+        cfg.islands.location = true;
+        cfg.islands.input_language = true;
+        let mut saved = Config::parse(&toml::to_string_pretty(&cfg).unwrap());
+        saved.desktop_profile(false);
+        assert_eq!(saved.islands, cfg.islands);
+    }
+
+    #[test]
+    fn legacy_glass_and_monitor_finishes_round_trip() {
+        let mut cfg = Config::parse("[islands]\nblur = 8\nradius = 13\nshadows = true\ngap = 17");
+        let f = cfg.islands.finish;
+        assert_eq!((f.radius, f.blur, f.shadows, f.gap), (13,8,true,17));
+        assert_eq!(f.corner(true), 13.0);
+        let display = "screen.2".to_owned();
+        cfg.islands.finishes.insert(display.clone(), Finish::preset(3));
+        cfg.islands.edit_finish(Some(&display)).status_radius = Some(9);
+        let saved = Config::parse(&toml::to_string_pretty(&cfg).unwrap());
+        assert_eq!(saved.islands.finish_for(None), f);
+        assert_eq!(saved.islands.finish_for(Some(&display)).corner(true), 9.0);
+        assert_eq!(saved.islands.finish_for(Some(&display)).corner(false), 20.0);
+        assert_eq!(saved.islands.finishes, cfg.islands.finishes);
+        let invalid = Finish { radius: 255, blur: 100, opacity: Some(0), scroll_rate: 0, ..f }.bounded();
+        assert_eq!((invalid.radius,invalid.blur,invalid.opacity,invalid.scroll_rate),(26,24,Some(30),16));
+    }
+
+    #[test]
+    fn notification_modes_round_trip_and_preserve_opt_out() {
+        use NotificationStyle::*;
+        assert_eq!(Config::parse("[islands]\nbanners = false").islands.notification_style, Windows);
+        let mut c = Config::desktop_defaults();
+        assert_eq!(c.islands.notification_style, Island);
+        assert_eq!(Config::parse("[islands]\nbanners = true").islands.notification_style, Island);
+        for (style, card, pill) in [(Smooth,true,false),(Windows,false,false),(Island,false,true),(Both,true,true)] {
+            c.islands.notification_style = style;
+            let mut saved = Config::parse(&toml::to_string_pretty(&c).unwrap());
+            saved.desktop_profile(false);
+            assert_eq!((saved.islands.notification_style.floating(),saved.alerts.in_pill), (card,pill));
+            assert!(saved.reads_notifications());
+        }
+    }
+
+    #[test]
+    fn controls_keep_custom_slots_across_hiding_and_restart() {
+        use Control::*;
+        let mut cfg = Config::desktop_defaults();
+        cfg.islands.auto_hide_media = true;
+        cfg.islands.swap_visible(Media, Network);
+        cfg.islands.set_visible(Media, false);
+        cfg.islands.set_visible(Tray, false);
+        let mut saved = Config::parse(&toml::to_string_pretty(&cfg).unwrap());
+        saved.desktop_profile(false);
+        let bar = &mut saved.islands;
+        assert!(bar.auto_hide_media);
+        assert_eq!(bar.visible_controls().collect::<Vec<_>>(), [Network, Volume, Clock]);
+        bar.swap_visible(Network, Volume);
+        bar.set_visible(Tray, true);
+        bar.set_visible(Media, true);
+        assert_eq!(bar.visible_controls().collect::<Vec<_>>(), [Volume, Tray, Media, Network, Clock]);
+    }
+
+    #[test]
+    fn legacy_hidden_player_returns_to_the_left_and_last_control_stays_visible() {
+        use Control::*;
+        let mut bar = Islands::default();
+        bar.controls.remove(0);
+        bar.set_visible(Media, true);
+        assert_eq!(bar.controls, Islands::default().controls);
+        for item in [Tray, Network, Volume, Clock, Media] {
+            bar.set_visible(item, false);
+        }
+        assert_eq!(bar.visible_controls().collect::<Vec<_>>(), [Media]);
+    }
+
+    #[test]
+    fn trial_profile_stays_native_after_reload() {
+        let mut c = Config::parse("[islands]\ncontrols = ['clock','media','clock']\n[islands.monitors]\ntest = [10,20]");
+        c.desktop_profile(true);
+        assert_eq!(c.islands.controls, [Control::Clock, Control::Media]);
+        assert_eq!(c.islands.monitors["test"], [10, 20]);
+        assert!(!c.general.replace_taskbar && !c.general.own_files && !c.general.own_tasks && !c.general.own_desktop);
+        assert!(!c.general.updates && !c.general.win_key && !c.general.find_key);
+        let mut saved = Config::parse(&toml::to_string_pretty(&c).unwrap());
+        saved.desktop_profile(true);
+        assert_eq!(c, saved);
     }
 
     #[test]
@@ -545,6 +931,7 @@ mod tests {
     fn values_are_clamped() {
         let c = Config::parse("[look]\ntint = 9.0\naccent = \"red\"\n[alerts]\nseconds = 0\n");
         assert_eq!((c.look.tint, c.look.accent.as_str(), c.alerts.seconds), (0.95, "", 2));
+        assert_eq!(Config::parse("[look]\naccent = \"mono\"\nquick_style = 2").look.accent, "mono");
         assert_eq!(Config::parse("[look]\naccent = \"windows\"\n").look.accent, "windows");
     }
 }

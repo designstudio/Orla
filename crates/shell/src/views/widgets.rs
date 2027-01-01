@@ -13,6 +13,16 @@ const PAD: f32 = 18.0;
 const TOP: usize = 6;
 const TRANSPORT: f32 = 44.0;
 /// One window among those of an app.
+fn grid(st: &State, ctx: Ctx) -> (f32, f32, usize) {
+    let (width, height): (f32, f32) = match st.cfg.islands.preview_size {
+        0 => (190.0, 144.0),
+        2 => (306.0, 216.0),
+        _ => (236.0, 176.0),
+    };
+    let room = (ctx.w - 40.0).max(100.0);
+    (width.min(room), height, ((room / width) as usize).clamp(1, 4))
+}
+
 pub const PREVIEW: (f32, f32) = (230.0, 170.0);
 
 pub fn size(st: &State, ctx: Ctx, w: &What) -> (f32, f32) {
@@ -22,17 +32,18 @@ pub fn size(st: &State, ctx: Ctx, w: &What) -> (f32, f32) {
         What::Windows(id) => {
             let windows = st.windows_on(id, ctx.monitor);
             let n = windows.len().max(1);
-            let mut width = 256.0;
+            let (stride, height, columns) = grid(st, ctx);
+            let mut width = stride + 20.0;
             if let [w] = windows.as_slice() {
                 let mut bounds = windows_sys::Win32::Foundation::RECT::default();
                 if !w.minimized && unsafe { windows_sys::Win32::UI::WindowsAndMessaging::GetWindowRect(w.hwnd as _, &mut bounds) } != 0 {
                     let aspect = (bounds.right - bounds.left) as f32 / (bounds.bottom - bounds.top).max(1) as f32;
-                    width = (42.0 + 128.0 * aspect).round().clamp(174.0, 256.0);
+                    width = (42.0 + (height - 48.0) * aspect).round().max(174.0).min(width);
                 }
             }
-            let cols = n.min(4) as f32;
+            let cols = n.min(columns) as f32;
             let keys = if preview_player(st, id).is_some() { TRANSPORT } else { 0.0 };
-            (if n == 1 { width } else { cols * 236.0 + 20.0 }, (n.div_ceil(4) as f32 * 176.0 + 20.0 + keys).min(max))
+            (if n == 1 { width } else { cols * stride + 20.0 }, (n.div_ceil(columns) as f32 * height + 20.0 + keys).min(max))
         }
         What::Widget(i) => match i {
             Island::Memory => (340.0, PAD * 2.0 + 30.0 + 92.0 + 34.0 + TOP as f32 * 38.0 + 42.0),
@@ -251,7 +262,7 @@ fn weather(ui: &mut Ui, mut a: Rect) {
         ui.p.fill_gradient(rect(b.x + b.w * (l - lo) / k, b.y, (b.w * (h - l) / k).max(5.0), 5.0), 2.5, &[(0.0, c.accent), (1.0, c.warn)], true);
     }
 }
-fn sky_name(s: smooth_core::feeds::Sky) -> &'static str {
+pub(crate) fn sky_name(s: smooth_core::feeds::Sky) -> &'static str {
     use smooth_core::feeds::Sky::*;
     match s {
         Clear => tr("Clear"),
@@ -382,10 +393,11 @@ fn app_windows(ui: &mut Ui, id: &str) {
         let toggle = if p.playing { Button::Pause } else { Button::Play };
         super::home::transport_keys(ui, keys, p.playing, p.can_prev.then(|| cmd(Button::Previous)), p.can_play_pause.then(|| cmd(toggle)), p.can_next.then(|| cmd(Button::Next)));
     }
-    let rows = list.len().div_ceil(4).max(1);
-    let step = ((area.h - 20.0) / rows as f32).min(176.0);
+    let (stride, height, columns) = grid(st, ui.ctx);
+    let rows = list.len().div_ceil(columns).max(1);
+    let step = ((area.h - 20.0) / rows as f32).min(height);
     for (n, w) in list.iter().enumerate() {
-        let r = rect(13.0 + (n % 4) as f32 * 236.0, 13.0 + (n / 4) as f32 * step, PREVIEW.0.min(area.w - 26.0), step - 6.0);
+        let r = rect(13.0 + (n % columns) as f32 * stride, 13.0 + (n / columns) as f32 * step, (stride - 6.0).min(area.w - 26.0), step - 6.0);
         let on = w.hwnd == st.active;
         if on {
             ui.p.fill(r, 15.0, c.accent.alpha(0.18));
@@ -497,6 +509,18 @@ mod tests {
         assert!(preview_player(&st, "Player").is_none());
         st.players[0].can_next = true;
         assert!(preview_player(&st, "Player").is_some());
+    }
+
+    #[test]
+    fn preview_grid_respects_size_and_screen() {
+        let mut st = example();
+        let mut ctx = Ctx { w: 1366.0, h: 768.0, monitor: 1, apps: 1 };
+        for (mode, width) in [(0, 190.0), (1, 236.0), (2, 306.0)] {
+            st.cfg.islands.preview_size = mode;
+            assert_eq!(grid(&st, ctx).0, width);
+        }
+        ctx.w = 560.0;
+        assert_eq!(grid(&st, ctx).2, 1);
     }
 
     #[test]

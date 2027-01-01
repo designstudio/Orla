@@ -4,9 +4,9 @@ use serde_json::Value;
 use std::fmt;
 
 /// Where releases come from.
-pub const REPO: &str = "laroping/smooth-desktop";
+pub const REPO: &str = "designstudio/Orla";
 /// The file of a release that is the program.
-const FILE: &str = "smooth-desktop.exe";
+const FILE: &str = "Orla.exe";
 /// Nothing this program has a reason to be bigger than.
 pub const LARGEST: u64 = 64 << 20;
 
@@ -21,7 +21,7 @@ impl Version {
     }
     /// The one that is running.
     pub fn own() -> Version {
-        Version::parse(env!("CARGO_PKG_VERSION")).unwrap_or_default()
+        Version::parse(include_str!("../../../VERSION").trim()).unwrap_or_default()
     }
 }
 impl fmt::Display for Version {
@@ -53,7 +53,8 @@ pub fn read(json: &str) -> Option<Release> {
         size: file.get("size")?.as_u64()?,
         sum: text(file, "digest").to_lowercase().strip_prefix("sha256:")?.into(),
     };
-    let ours = r.url.starts_with(&format!("https://github.com/{REPO}/releases/download/"));
+    let tag = text(&v, "tag_name");
+    let ours = tag == format!("v{}", r.version) && r.url == format!("https://github.com/{REPO}/releases/download/{tag}/{FILE}");
     let whole = r.sum.len() == 64 && r.sum.bytes().all(|b| b.is_ascii_hexdigit()) && (1..=LARGEST).contains(&r.size);
     (ours && whole).then_some(r)
 }
@@ -87,8 +88,8 @@ mod tests {
         let mut v = serde_json::json!({
             "tag_name": "v1.3.0", "draft": false, "prerelease": false,
             "assets": [{
-                "name": "smooth-desktop.exe", "size": 3000000, "digest": "sha256:BA7816BF8F01CFEA414140DE5DAE2223B00361A396177A9CB410FF61F20015AD",
-                "browser_download_url": "https://github.com/laroping/smooth-desktop/releases/download/v1.3.0/smooth-desktop.exe",
+                "name": "Orla.exe", "size": 3000000, "digest": "sha256:BA7816BF8F01CFEA414140DE5DAE2223B00361A396177A9CB410FF61F20015AD",
+                "browser_download_url": "https://github.com/designstudio/Orla/releases/download/v1.3.0/Orla.exe",
             }],
         });
         change(&mut v);
@@ -103,7 +104,7 @@ mod tests {
         for bad in ["", "v", "1.2", "1.2.3.4", "0.3.0-beta", "1.+2.3", "1.2.99999999999"] {
             assert_eq!(v(bad), None, "{bad}");
         }
-        assert_eq!(Version::own().to_string(), env!("CARGO_PKG_VERSION"));
+        assert_eq!(Version::own().to_string(), include_str!("../../../VERSION").trim());
     }
     #[test]
     fn a_release() {
@@ -114,14 +115,16 @@ mod tests {
     /// Whatever cannot be checked, or comes from somewhere else, is not taken.
     #[test]
     fn not_a_release() {
+        assert_eq!(answer(|v| v["tag_name"] = "v9.0.0".into()), None);
+        assert_eq!(answer(|v| v["assets"][0]["browser_download_url"] = "https://github.com/laroping/smooth-desktop/releases/download/v1.3.0/Orla.exe".into()), None);
         assert_eq!(answer(|v| v["prerelease"] = true.into()), None);
         assert_eq!(answer(|v| v["draft"] = true.into()), None);
         assert_eq!(answer(|v| v["assets"][0]["name"] = "smooth-desktop-arm64.exe".into()), None);
         assert_eq!(answer(|v| v["assets"][0]["digest"] = Value::Null), None);
         assert_eq!(answer(|v| v["assets"][0]["digest"] = "sha256:12".into()), None);
         assert_eq!(answer(|v| v["assets"][0]["size"] = (1u64 << 40).into()), None);
-        assert_eq!(answer(|v| v["assets"][0]["browser_download_url"] = "https://github.com/laroping/smooth-desktop-x/releases/download/v1.3.0/smooth-desktop.exe".into()), None);
-        assert_eq!(answer(|v| v["assets"][0]["browser_download_url"] = "http://github.com/laroping/smooth-desktop/releases/download/v1.3.0/smooth-desktop.exe".into()), None);
+        assert_eq!(answer(|v| v["assets"][0]["browser_download_url"] = "https://github.com/designstudio/Orla-x/releases/download/v1.3.0/Orla.exe".into()), None);
+        assert_eq!(answer(|v| v["assets"][0]["browser_download_url"] = "http://github.com/designstudio/Orla/releases/download/v1.3.0/Orla.exe".into()), None);
         assert_eq!(read(r#"{"message": "Not Found"}"#), None);
     }
     #[test]

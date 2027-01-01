@@ -25,6 +25,7 @@ pub enum Msg {
     Players(Vec<os::media::Player>),
     Levels([f32; os::audio::BANDS]),
     Sound(os::audio::Sound),
+    AppLevel(os::audio::AppLevel),
     Net(os::net::Net),
     Screens(Vec<os::power::Screen>),
     Schemes((Option<os::power::Mode>, Vec<os::power::Plan>)),
@@ -59,7 +60,9 @@ pub enum Msg {
     Name(String, String),
     Recent(Vec<(String, String)>),
     Files(String, Vec<os::files::Hit>),
-    Weather(Option<Weather>),
+    Weather(Town, Option<Weather>),
+    DetectedTown(Option<Town>),
+    StyleFile(Option<String>, Result<Option<smooth_core::config::Finish>, ()>),
     Towns(Vec<Town>),
     Events(Vec<Event>),
     Github(Vec<(Date, u8, u32)>),
@@ -358,13 +361,41 @@ pub fn files(link: &Link, query: String) {
     });
 }
 
+fn ip_town(json: &str) -> Option<Town> {
+    let v: serde_json::Value = serde_json::from_str(json).ok()?;
+    let name = v["city"].as_str()?.trim();
+    let lat = v["latitude"].as_f64()?;
+    let lon = v["longitude"].as_f64()?;
+    if name.is_empty() || name.chars().any(char::is_control) || lat.abs() > 90.0 || lon.abs() > 180.0 { return None; }
+    let region = ["region", "country"].iter().filter_map(|k| v[*k].as_str()).collect::<Vec<_>>().join(", ");
+    let rounded = |x: f64| (x * 100.0).round() / 100.0;
+    Some(Town { name: name.into(), region, lat: rounded(lat), lon: rounded(lon) })
+}
+
+pub fn detect_town(link: &Link) {
+    let link = link.clone();
+    thread("detect-town", move || {
+        let town = os::web::get("https://ipwho.is/?fields=city,region,country,latitude,longitude").ok().and_then(|j| ip_town(&j));
+        link.send(Msg::DetectedTown(town));
+    });
+}
+
+#[test]
+fn city_lookup_requires_valid_coordinates() {
+    assert!(ip_town(r#"{"success":false}"#).is_none());
+    assert!(ip_town(r#"{"city":"A","latitude":91,"longitude":0}"#).is_none());
+    let town = ip_town(r#"{"city":"A","latitude":-12.3456,"longitude":-45.6789}"#).unwrap();
+    assert_eq!((town.lat, town.lon), (-12.35, -45.68));
+}
+
 pub fn weather(link: &Link, t: &Town) {
     let url = format!(
         "https://api.open-meteo.com/v1/forecast?latitude={:.3}&longitude={:.3}&current=temperature_2m,apparent_temperature,relative_humidity_2m,wind_speed_10m,weather_code,is_day&hourly=temperature_2m,weather_code,precipitation_probability&daily=weather_code,temperature_2m_max,temperature_2m_min&timezone=auto&forecast_days=7",
         t.lat, t.lon
     );
     let link = link.clone();
-    thread("weather", move || link.send(Msg::Weather(os::web::get(&url).ok().and_then(|j| feeds::weather(&j)))));
+    let town = t.clone();
+    thread("weather", move || link.send(Msg::Weather(town, os::web::get(&url).ok().and_then(|j| feeds::weather(&j)))));
 }
 pub fn towns(link: &Link, name: &str) {
     // It knows `zh`, but not `zh-tw`.

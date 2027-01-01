@@ -43,7 +43,7 @@ impl App {
     pub fn permanent_done(&mut self, done: crate::permanent::Outcome) {
         let p = &mut self.st.permanent;
         (p.on, p.busy, p.later) = (crate::permanent::chosen(), false, false);
-        self.st.autostart = crate::install::autostart();
+        self.st.autostart = crate::install::starts_at_login(self.st.cfg.islands.enabled);
         self.dirty |= topic::VIEW;
         if done != crate::permanent::Outcome::Done {
             self.say(tr("Permanent mode"), done.text());
@@ -69,6 +69,21 @@ impl App {
             self.close_menu();
         }
         match a {
+            Act::Permanent(true) | Act::PermanentLater if self.st.cfg.islands.enabled => {}
+            Act::TaskView | Act::NativeStart | Act::NativeCalendar | Act::NativeTray => {
+                self.close(false);
+                use smooth_platform::keys::{desktop_key, DesktopKey};
+                desktop_key(match a {
+                    Act::TaskView => DesktopKey::Tasks,
+                    Act::NativeStart => {
+                        let path = &self.st.cfg.islands.launcher;
+                        if !path.is_empty() && launcher_path(path) && std::process::Command::new(path).spawn().is_ok() { return; }
+                        DesktopKey::Start
+                    }
+                    Act::NativeCalendar => DesktopKey::Calendar,
+                    _ => DesktopKey::Tray,
+                });
+            }
             Act::None | Act::Slide(_) => {}
             Act::Open(What::Menu(m)) => {
                 // A menu of the bar has nothing to do with the panel that is open next to it.
@@ -293,6 +308,10 @@ impl App {
                     self.act(Act::Url(link), at);
                 }
             }
+            Act::HideBanner(id, at) => {
+                self.st.banners.retain(|t| (t.note.id, t.note.at) != (id, at));
+                self.dirty |= topic::NOTES;
+            }
             Act::NoteOpen(id) => {
                 let note = self.st.notes.iter().find(|n| n.id == id).or(self.st.toast.as_ref().map(|t| &t.note)).cloned();
                 self.dismiss(id);
@@ -306,6 +325,8 @@ impl App {
             Act::NotesClear => {
                 self.to.notes(notify::Cmd::Clear);
                 self.st.notes.clear();
+                self.st.banners.clear();
+                self.st.refresh_badges();
                 self.st.toast = None;
                 self.dirty |= topic::NOTES;
             }
@@ -489,6 +510,15 @@ impl App {
                     self.say(tr("Copied"), &t);
                 }
             }
+            Act::Studio(tab) => {
+                self.st.studio = tab;
+                self.dirty |= topic::VIEW;
+            }
+            Act::StyleFile(export, display) => {
+                let finish = self.st.cfg.islands.finish_for(display.as_ref());
+                crate::pick::style_file(&self.link, display, export.then_some(finish));
+            }
+            Act::DetectTown => self.detect_town(),
             Act::Town(t) => {
                 self.st.drafts.insert(Field::Town, TextBox::default());
                 self.set_field(None);
@@ -501,12 +531,12 @@ impl App {
                 self.st.permanent.later = true;
                 self.dirty |= topic::VIEW;
             }
-            Act::Autostart(_) if self.st.permanent.fixed() => {}
+            Act::Autostart(_) if self.st.permanent.fixed() || self.run.trial || self.run.hands_off => {}
             Act::Autostart(on) => {
-                if let Err(e) = crate::install::set_autostart(on) {
+                if let Err(e) = crate::install::set_login(self.st.cfg.islands.enabled, on) {
                     self.say(tr("That did not work"), &e.message());
                 }
-                self.st.autostart = crate::install::autostart();
+                self.st.autostart = crate::install::starts_at_login(self.st.cfg.islands.enabled);
                 self.dirty |= topic::VIEW;
             }
             Act::HoldPreview(on) => {
@@ -660,9 +690,11 @@ impl App {
         }
     }
     fn dismiss(&mut self, id: u32) {
+        self.st.banners.retain(|t| t.note.id != id);
         if id != 0 {
             self.to.notes(notify::Cmd::Remove(id));
             self.st.notes.retain(|n| n.id != id);
+            self.st.refresh_badges();
         }
         if self.st.toast.as_ref().is_some_and(|t| t.note.id == id) {
             self.st.toast = None;
@@ -769,7 +801,7 @@ impl App {
                     });
                 }
             }
-            Field::Name | Field::Font | Field::Github => self.set_field(None),
+            Field::Launcher | Field::Hex | Field::Name | Field::Font | Field::Github => self.set_field(None),
         }
     }
     /// Fields that hold a setting take effect when they are left.
@@ -778,6 +810,22 @@ impl App {
         let t = self.st.draft(f).trim().to_string();
         match f {
             Field::Name => self.set(|c| c.general.name = t),
+            Field::Launcher => {
+                let path = t.trim_matches('"').to_string();
+                if path.is_empty() || launcher_path(&path) {
+                    self.set(|c| c.islands.launcher = path);
+                } else {
+                    self.say("Launcher", tr("Choose a local .exe"));
+                }
+            }
+            Field::Hex => {
+                let h = t.strip_prefix('#').unwrap_or(&t);
+                if h.len() == 6 && h.bytes().all(|b| b.is_ascii_hexdigit()) {
+                    self.set(|c| c.look.accent = format!("#{h}"));
+                } else if !t.is_empty() {
+                    self.say("HEX", "#RRGGBB");
+                }
+            }
             Field::Font => self.set(|c| c.look.font = t),
             Field::Github => {
                 // A pasted address of the profile is fine too.
@@ -810,4 +858,12 @@ impl App {
         let old = self.st.now - 90 * 86400;
         self.st.own.retain(|e| e.start > old);
     }
+}
+
+fn launcher_path(value: &str) -> bool {
+    let path = std::path::Path::new(value);
+    path.is_absolute() && value.as_bytes().get(1) == Some(&b':')
+        && path.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("exe"))
+        && !value.eq_ignore_ascii_case(&std::env::current_exe().unwrap_or_default().to_string_lossy())
+        && path.is_file()
 }

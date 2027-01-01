@@ -251,7 +251,7 @@ pub struct Page {
     focus: Option<Frame>,
     caret: Option<Caret>,
     wave: Option<(Rect, Color, Wave)>,
-    marquee: Option<(Rect, String, Marquee)>,
+    marquee: Option<(Rect, String, Marquee, smooth_compose::TextStyle, String, u8)>,
     sprites: HashMap<String, Live>,
     /// On their way out: from where to take them, and when.
     gone: Vec<(ContainerVisual, Visual, Instant)>,
@@ -433,13 +433,15 @@ impl Page {
         match self.out.marquee.clone() {
             Some((r, t, s)) => {
                 let r = px(r, k);
-                if self.marquee.as_ref().is_none_or(|m| m.0 != r || m.1 != t) {
+                let font = &cx.st.cfg.look.font;
+                let speed = cx.st.finish(cx.ctx.monitor).scroll_rate;
+                if self.marquee.as_ref().is_none_or(|m| m.0 != r || m.1 != t || m.3 != s || m.4 != *font || m.5 != speed) {
                     if let Some(m) = self.marquee.take() {
                         self.drop_part(&m.2.visual);
                     }
-                    let m = Marquee::new(cx.gfx, r, k, &t, s)?;
+                    let m = Marquee::with_speed(cx.gfx, r, k, &t, s, speed)?;
                     kids.InsertAtTop(&m.visual)?;
-                    self.marquee = Some((r, t, m));
+                    self.marquee = Some((r, t, m, s, font.clone(), speed));
                 }
             }
             None => {
@@ -818,6 +820,15 @@ pub struct Surface {
 }
 
 impl Surface {
+    fn palette(cx: &Cx, what: &What) -> smooth_core::color::Palette {
+        if let What::Island(i) = what {
+            return cx.st.finish(cx.ctx.monitor).palette(cx.st.pal, *i == smooth_core::config::Island::Status);
+        }
+        if cx.st.cfg.islands.enabled && matches!(what, What::NowPlaying | What::Quick(_) | What::Calendar | What::Notifications | What::Switcher | What::Windows(_) | What::Banner(..)) {
+            return cx.st.finish(cx.ctx.monitor).palette(cx.st.pal, true);
+        }
+        cx.st.pal
+    }
     /// `anchor`: the point that stays while the glass grows.
     pub fn new(cx: &Cx, style: &GlassStyle, overlay: (f32, f32), what: &What, r: Rect, anchor: (f32, f32), over: bool) -> Result<Surface> {
         let glass = Glass::new(cx.gfx, overlay)?;
@@ -827,7 +838,7 @@ impl Surface {
         }
         let (cast, size) = views::shadow(what, cx.ctx);
         glass.cast(cast, size);
-        glass.style(style, &cx.st.pal, Duration::ZERO)?;
+        glass.style(style, &Self::palette(cx, what), Duration::ZERO)?;
         // Hide the overlapping shadow before the first composition commit.
         if style.limited_host && !matches!(what, What::Island(_)) {
             glass.panel_rim(false);
@@ -839,7 +850,7 @@ impl Surface {
         Ok(s)
     }
     fn shape(&self, cx: &Cx, r: Rect) -> Shape {
-        Shape { rect: px(r, cx.scale), radius: views::radius(&self.what, r) * cx.scale }
+        Shape { rect: px(r, cx.scale), radius: views::glass_radius(cx.st, cx.ctx.monitor, &self.what, r) * cx.scale }
     }
     /// Show `what` at `r`. Paints only when `dirty` touches what is shown.
     pub fn update(&mut self, cx: &Cx, what: &What, r: Rect, dirty: u32, spring: Option<Spring>) -> Result<()> {
@@ -901,7 +912,7 @@ impl Surface {
     /// Colours or sizes changed: start over. Other colours of the glass, as between light and dark, fade over.
     pub fn retint(&mut self, cx: &Cx) -> Result<()> {
         let duration = if cx.st.look.animations { Duration::from_millis(70) } else { Duration::ZERO };
-        self.glass.retint(&cx.st.pal, duration)?;
+        self.glass.retint(&Self::palette(cx, &self.what), duration)?;
         if self.what == What::Settings(crate::state::Page::Look) {
             if let Some(body) = &mut self.page.body {
                 body.paint(cx, &self.what, true)?;
@@ -913,8 +924,9 @@ impl Surface {
     pub fn redo(&mut self, cx: &Cx, style: &GlassStyle) -> Result<()> {
         let (cast, size) = views::shadow(&self.what, cx.ctx);
         self.glass.cast(cast, size);
-        let time = if self.glass.recolours(&cx.st.pal) { cx.motion.content_in() * 2 } else { Duration::ZERO };
-        self.glass.style(style, &cx.st.pal, time)?;
+        let pal = Self::palette(cx, &self.what);
+        let time = if self.glass.recolours(&pal) { cx.motion.content_in() * 2 } else { Duration::ZERO };
+        self.glass.style(style, &pal, time)?;
         for (p, _) in self.old.drain(..) {
             p.remove(&self.glass);
         }

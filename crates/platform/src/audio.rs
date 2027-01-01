@@ -45,6 +45,8 @@ pub enum Cmd {
     Device(String),
     Session(String, f32),
     SessionMute(String, bool),
+    /// Task id, executable paths, percentage points (None toggles mute).
+    App(String, Vec<String>, Option<i32>),
     /// Keep the per-app list fresh; only while someone is looking at it.
     Watch(bool),
 }
@@ -221,7 +223,44 @@ impl Ears {
 }
 
 /// Runs until the sender is dropped.
+pub type AppLevel = (String, Option<(i32, bool)>);
+
+fn app_target(paths: &[String], exe: &str) -> bool {
+    !exe.is_empty() && paths.iter().any(|p| p.eq_ignore_ascii_case(exe))
+}
+
+fn adjusted(level: i32, muted: bool, by: Option<i32>) -> (i32, bool) {
+    match by {
+        None => (level, !muted),
+        Some(by) => {
+            let next = (level + by).clamp(0, 100);
+            (next, next == 0)
+        }
+    }
+}
+
+fn change_app(d: &IMMDevice, paths: &[String], by: Option<i32>) -> Option<(i32, bool)> {
+    let list = controls(d).ok()?;
+    let mut matching: Vec<_> = list.iter().filter(|c| app_target(paths, &c.2)).collect();
+    unsafe {
+        matching.sort_by_key(|c| c.0.GetState().ok() != Some(AudioSessionStateActive));
+        let first = &matching.first()?.1;
+        let level = (first.GetMasterVolume().ok()? * 100.0).round() as i32;
+        let (value, mute) = adjusted(level, first.GetMute().ok()?.as_bool(), by);
+        let mut changed = false;
+        for (_, s, _) in matching {
+            if by.is_some() && s.SetMasterVolume(value as f32 / 100.0, std::ptr::null()).is_err() { continue; }
+            changed |= s.SetMute(mute, std::ptr::null()).is_ok();
+        }
+        changed.then_some((value, mute))
+    }
+}
+
 pub fn start(post: Post<Sound>) -> Sender<Cmd> {
+    start_with_levels(post, std::sync::Arc::new(|_| {}))
+}
+
+pub fn start_with_levels(post: Post<Sound>, level: Post<AppLevel>) -> Sender<Cmd> {
     let (tx, rx) = channel();
     let own = tx.clone();
     crate::util::thread("sound", move || unsafe {
@@ -252,6 +291,9 @@ pub fn start(post: Post<Sound>) -> Sender<Cmd> {
                         open = Some((d, v, id.clone()));
                     }
                 }
+            }
+            if let Cmd::App(app, paths, by) = &next {
+                level((app.clone(), open.as_ref().and_then(|(d, _, _)| change_app(d, paths, *by))));
             }
             if let Some((d, v, _)) = &open {
                 match &next {
@@ -550,6 +592,18 @@ fn fft(re: &mut [f32], im: &mut [f32]) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn app_gestures_target_only_the_same_executable() {
+        let paths = vec![r"C:\Apps\Player.exe".to_string(), String::new()];
+        assert!(app_target(&paths, r"c:\apps\player.exe"));
+        assert!(!app_target(&paths, r"D:\Other\Player.exe"));
+        assert!(!app_target(&paths, ""));
+        assert_eq!(adjusted(95, false, Some(10)), (100, false));
+        assert_eq!(adjusted(5, false, Some(-10)), (0, true));
+        assert_eq!(adjusted(0, true, Some(10)), (10, false));
+        assert_eq!(adjusted(62, false, None), (62, true));
+        assert_eq!(adjusted(62, true, None), (62, false));
+    }
     fn listen(ring: &[f32]) -> [f32; BANDS] {
         let window: Vec<f32> = (0..N).map(|i| 0.5 - 0.5 * (std::f32::consts::TAU * i as f32 / N as f32).cos()).collect();
         bands(ring, 0, 48000.0, &window, &mut vec![0.0; N], &mut vec![0.0; N])

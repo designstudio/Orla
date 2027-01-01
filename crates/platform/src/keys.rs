@@ -347,11 +347,11 @@ impl Machine {
                     0x56 if on.clips && !self.shift => Some(Key::Clips),
                     0x45 if on.files && !self.shift => Some(Key::Files),
                     0x53 if self.shift && SMOOTH_SNIP.load(Relaxed) => Some(Key::Native(vk, true)),
+                    0x4E if on.notes && !self.shift => Some(Key::Notifications),
                     _ if !on.win => None,
                     0x31..=0x39 => Some(Key::App(vk as usize - 0x31, self.shift)),
                     0x41 if !self.shift => Some(Key::Quick),
                     0x42 if !self.shift => Some(Key::Tray),
-                    0x4E if on.notes && !self.shift => Some(Key::Notifications),
                     0x53 | 0x51 if !self.shift => Some(Key::Search),
                     _ => None,
                 };
@@ -399,6 +399,21 @@ fn mask_key() -> bool {
 
 fn press(v: VIRTUAL_KEY, up: bool) -> INPUT {
     INPUT { r#type: INPUT_KEYBOARD, Anonymous: INPUT_0 { ki: KEYBDINPUT { wVk: v, dwFlags: if up { KEYEVENTF_KEYUP } else { Default::default() }, dwExtraInfo: OURS, ..Default::default() } } }
+}
+pub enum DesktopKey { Tasks, Start, Tray, Calendar }
+
+/// Use Windows' own shortcuts, without installing a hook.
+pub fn desktop_key(key: DesktopKey) {
+    let (modifier, key) = match key {
+        DesktopKey::Tasks => (VK_LWIN, VK_TAB),
+        DesktopKey::Start => (VK_CONTROL, VK_ESCAPE),
+        DesktopKey::Tray => (VK_LWIN, VK_B),
+        DesktopKey::Calendar => (VK_LWIN, VK_N),
+    };
+    if [VK_CONTROL, VK_LWIN, VK_RWIN, VK_SHIFT, VK_MENU].into_iter().any(|v| unsafe { GetAsyncKeyState(v.0 as i32) } < 0) { return; }
+    unsafe {
+        SendInput(&[press(modifier, false), press(key, false), press(key, true), press(modifier, true)], size_of::<INPUT>() as i32);
+    }
 }
 /// Press Ctrl+V for the user.
 pub fn paste() {
@@ -926,6 +941,17 @@ mod tests {
     }
     #[test]
     fn win_n_opens_notifications() {
+        let on = On { win: false, alt_tab: false, ..ALL };
+        for win in [LWIN, VK_RWIN.0] {
+            let v = run(&mut Machine::default(), &on, &[(win,true), (VK_N.0,true), (VK_N.0,true), (VK_N.0,false), (win,false)]);
+            assert_eq!(v[1].key, Some(Key::Notifications));
+            assert!(v[1].swallow && v[2].swallow && v[2].key.is_none() && v[3].swallow);
+            assert!(v[4].key.is_none());
+            for key in [VK_A, VK_S] {
+                assert!(run(&mut Machine::default(), &on, &[(win,true),(key.0,true),(key.0,false),(win,false)])
+                    .iter().all(|v| *v == Verdict::default()));
+            }
+        }
         let v = run(&mut Machine::default(), &ALL, &[(LWIN, true), (0x4E, true), (0x4E, false), (LWIN, false)]);
         assert_eq!(v[1], Verdict { swallow: true, mask: true, key: Some(Key::Notifications) });
         assert!(v[2].swallow);

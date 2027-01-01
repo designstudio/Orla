@@ -59,11 +59,43 @@ pub fn renamed_autostart() {
 }
 
 pub fn autostart() -> bool {
-    task::on(APP) || listed()
+    task::on(APP) || listed(APP)
 }
-fn listed() -> bool {
-    let off = util::reg_bytes(HKEY_CURRENT_USER, APPROVED, APP).is_some_and(|b| b.first().is_some_and(|b| b & 1 != 0));
-    !off && util::reg_text(HKEY_CURRENT_USER, RUN, APP).is_some()
+fn listed(name: &str) -> bool {
+    let off = util::reg_bytes(HKEY_CURRENT_USER, APPROVED, name).is_some_and(|b| b.first().is_some_and(|b| b & 1 != 0));
+    !off && util::reg_text(HKEY_CURRENT_USER, RUN, name).is_some()
+}
+
+// Let Explorer start first. Keep the original desktop's task and Run entry untouched.
+const ISLANDS: &str = "Orla";
+const LEGACY: &str = "Smooth Islands";
+pub fn starts_at_login(islands: bool) -> bool {
+    if islands { listed(ISLANDS) || listed(LEGACY) } else { autostart() }
+}
+pub fn set_login(islands: bool, on: bool) -> Done {
+    if !islands {
+        return set_autostart(on);
+    }
+    if on {
+        let path = std::env::current_exe().map_err(wrong)?;
+        let line = format!("\"{}\"", path.display());
+        if line.encode_utf16().count() > 260 {
+            return Err(wrong(tr("Start with Windows")));
+        }
+        util::reg_set_text(HKEY_CURRENT_USER, RUN, ISLANDS, &line)?;
+    } else {
+        util::reg_delete(HKEY_CURRENT_USER, RUN, ISLANDS);
+        if util::reg_text(HKEY_CURRENT_USER, RUN, ISLANDS).is_some() {
+            return Err(wrong(tr("Start with Windows")));
+        }
+    }
+    util::reg_delete(HKEY_CURRENT_USER, APPROVED, ISLANDS);
+    if listed(ISLANDS) != on {
+        return Err(wrong(tr("Start with Windows")));
+    }
+    util::reg_delete(HKEY_CURRENT_USER, RUN, LEGACY);
+    util::reg_delete(HKEY_CURRENT_USER, APPROVED, LEGACY);
+    Ok(())
 }
 pub fn set_autostart(on: bool) -> Done {
     if on {
@@ -87,7 +119,7 @@ pub fn start_with_windows(path: &str) -> Done {
 }
 /// An entry from before becomes a task, for the same file.
 pub fn hurry_autostart() {
-    if !listed() {
+    if !listed(APP) {
         return;
     }
     if let Some(line) = util::reg_text(HKEY_CURRENT_USER, RUN, APP) {

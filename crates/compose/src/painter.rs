@@ -420,6 +420,28 @@ impl<'a> Painter<'a> {
         }
     }
     /// One line, vertically centred in `a`, ending with an ellipsis when it does not fit.
+    /// Record only the changing glyphs. Keep the glass and the rest of the status bar sharp.
+    pub fn blurred(&self, sigma: f32, draw: impl Fn(&Self)) {
+        if sigma <= 0.01 { return draw(self); }
+        unsafe {
+            let Ok(target) = self.dc.GetTarget() else { return draw(self) };
+            let Ok(list) = self.dc.CreateCommandList() else { return draw(self) };
+            let Ok(blur) = self.dc.CreateEffect(&CLSID_D2D1GaussianBlur) else { return draw(self) };
+            if blur.SetValue(0, D2D1_PROPERTY_TYPE_FLOAT, &sigma.to_ne_bytes()).is_err() { return draw(self); }
+            let mut transform = Matrix3x2::default();
+            self.dc.GetTransform(&mut transform);
+            self.dc.SetTarget(&list);
+            self.dc.SetTransform(&Matrix3x2::identity());
+            draw(self);
+            self.dc.SetTarget(&target);
+            self.dc.SetTransform(&transform);
+            if list.Close().is_err() { return draw(self); }
+            blur.SetInput(0, &list, true);
+            let Ok(output) = blur.GetOutput() else { return draw(self) };
+            self.dc.DrawImage(&output, None, None, D2D1_INTERPOLATION_MODE_LINEAR, D2D1_COMPOSITE_MODE_SOURCE_OVER);
+        }
+    }
+
     pub fn text(&self, s: &str, a: Rect, t: TextStyle) {
         if let Some(cut) = self.gfx.shared.cut.borrow_mut().as_mut() {
             let (w, h) = self.gfx.shared.measure(s, t.size, t.weight, t.wrap.then_some(a.w));

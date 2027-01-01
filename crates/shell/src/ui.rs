@@ -106,6 +106,7 @@ pub enum Role {
 pub struct Spot {
     pub r: Rect,
     pub act: Act,
+    pub player: bool,
     /// Right click.
     pub alt: Act,
     /// For screen readers.
@@ -142,6 +143,8 @@ pub enum Drawn {
     /// Name to take a letter from while there is no icon.
     Letter(String),
     Dot(Color),
+    Badge(u8),
+    Windows,
     /// The mark of Start.
     Mark,
 }
@@ -151,6 +154,8 @@ impl PartialEq for Drawn {
             (Drawn::Icon(a, x), Drawn::Icon(b, y)) => Rc::ptr_eq(a, b) && x == y,
             (Drawn::Letter(a), Drawn::Letter(b)) => a == b,
             (Drawn::Dot(a), Drawn::Dot(b)) => a == b,
+            (Drawn::Badge(a), Drawn::Badge(b)) => a == b,
+            (Drawn::Windows, Drawn::Windows) => true,
             (Drawn::Mark, Drawn::Mark) => true,
             _ => false,
         }
@@ -161,6 +166,7 @@ impl PartialEq for Drawn {
 #[derive(Default, Clone)]
 pub struct Out {
     pub spots: Vec<Spot>,
+    pub capsule: Option<Rect>,
     /// Where the scrolled part goes and how tall it is.
     pub body: Option<(Rect, f32)>,
     pub caret: Option<Rect>,
@@ -231,6 +237,7 @@ impl<'a, 'p> Ui<'a, 'p> {
             r,
             act,
             alt: Act::None,
+            player: false,
             label: label.into(),
             detail: String::new(),
             role: Role::Button,
@@ -419,6 +426,20 @@ pub fn draw_sprite(p: &Painter, c: &Palette, d: &Drawn, r: Rect) {
         Drawn::Icon(b, o) => p.image_fit(b, r, *o),
         Drawn::Letter(n) => letter(p, c, n, r),
         Drawn::Dot(col) => p.fill(r, r.h / 2.0, *col),
+        Drawn::Badge(n) => {
+            let rgb = smooth_core::color::rgb;
+            p.fill(r, r.h / 2.0, rgb(0xff5359));
+            let label = if *n > 9 { "9+".into() } else { n.to_string() };
+            p.text(&label, r, Ui::style(if *n > 9 { 8.0 } else { 10.0 }, 700, rgb(0xffffff), Align::Center));
+        }
+        Drawn::Windows => {
+            let rgb = smooth_core::color::rgb;
+            let side = ((r.h - 1.0) / 2.0).floor();
+            for (x, y, col) in [(r.x, r.y, 0x62dafa), (r.right()-side, r.y, 0x34c8ff),
+                (r.x, r.bottom()-side, 0x27b5f6), (r.right()-side, r.bottom()-side, 0x078de5)] {
+                p.fill(rect(x, y, side, side), 0.0, rgb(col));
+            }
+        }
         // Four drops around a point.
         Drawn::Mark => {
             for (dx, dy) in [(-1.0, -1.0), (1.0, -1.0), (-1.0, 1.0), (1.0, 1.0)] {

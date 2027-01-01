@@ -203,6 +203,9 @@ pub struct Marquee {
 }
 impl Marquee {
     pub fn new(gfx: &Rc<Gfx>, r: Rect, scale: f32, text: &str, style: TextStyle) -> Result<Marquee> {
+        Self::with_speed(gfx, r, scale, text, style, 32)
+    }
+    pub fn with_speed(gfx: &Rc<Gfx>, r: Rect, scale: f32, text: &str, style: TextStyle, speed: u8) -> Result<Marquee> {
         let c = &gfx.compositor;
         // The edge on the left lies before the text, so its first letter is whole at rest.
         const SOFT: f32 = 8.0;
@@ -229,7 +232,7 @@ impl Marquee {
         // Rest, pass by, rest again.
         let a = c.CreateScalarKeyFrameAnimation()?;
         let linear = c.CreateLinearEasingFunction()?;
-        let (rest, go) = (3.0, one / 32.0);
+        let (rest, go) = (3.0, one / f32::from(speed.clamp(16, 64)));
         a.InsertKeyFrame(0.0, 0.0)?;
         a.InsertKeyFrame(rest / (rest + go), 0.0)?;
         a.InsertKeyFrameWithEasingFunction(1.0, -(one * scale).round(), &linear)?;

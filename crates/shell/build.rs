@@ -2,13 +2,20 @@
 fn main() {
     println!("cargo:rerun-if-changed=res");
     let mut r = winresource::WindowsResource::new();
-    r.set_icon("res/smooth-desktop.ico")
+    println!("cargo:rerun-if-changed=../../VERSION");
+    let version = include_str!("../../VERSION").trim();
+    let parts: Vec<u16> = version.split('.').map(|v| v.parse().unwrap()).collect();
+    let number = (u64::from(parts[0]) << 48) | (u64::from(parts[1]) << 32) | (u64::from(parts[2]) << 16);
+    r.set_version_info(winresource::VersionInfo::FILEVERSION, number)
+        .set_version_info(winresource::VersionInfo::PRODUCTVERSION, number)
+        .set("FileVersion", version).set("ProductVersion", version)
+        .set_icon("res/orla.ico")
         .set_manifest_file("res/smooth-desktop.manifest")
-        .set("ProductName", "Smooth Desktop")
-        .set("FileDescription", "Smooth Desktop")
-        .set("CompanyName", "Smooth Desktop")
-        .set("OriginalFilename", "smooth-desktop.exe")
-        .set("InternalName", "smooth-desktop")
+        .set("ProductName", "Orla")
+        .set("FileDescription", "Orla")
+        .set("CompanyName", "Orla")
+        .set("OriginalFilename", "Orla.exe")
+        .set("InternalName", "Orla")
         .set("LegalCopyright", "Smooth contributors, GPL-3.0. Files and Task Manager: (c) 2026 Lemxy, MIT or Apache-2.0");
     // The windows of the file manager (1) and the task manager (2), one icon for each look: see winrust_common::icons.
     for (part, id) in [("files", 120), ("tasks", 220)] {
